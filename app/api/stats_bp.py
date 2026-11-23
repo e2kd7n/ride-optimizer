@@ -19,6 +19,7 @@ from flask import Blueprint, current_app, jsonify, request
 from app.extensions import limiter
 from app.jobs.job_state import claim_job, job_started
 from src.secure_logger import SecureLogger
+from src.sport_types import ACTIVITY_CLASSES, activity_class
 
 logger = SecureLogger(__name__)
 
@@ -37,6 +38,19 @@ def _load_activities_for_stats():
     """
     from app.api.activity_cache import load_cached_activities
     return load_cached_activities()
+
+
+def _activity_class_arg(default='all'):
+    """The ?activity_class= query param, or ``default`` when absent/unknown."""
+    cls = (request.args.get('activity_class') or '').strip().lower()
+    return cls if cls in ACTIVITY_CLASSES else default
+
+
+def _filter_by_activity_class(activities, cls):
+    """Activities in sport class ``cls`` (cycling/running/other); 'all' keeps everything."""
+    if cls == 'all':
+        return activities
+    return [a for a in activities if activity_class(a) == cls]
 
 
 def _meters_to_miles(m):
@@ -262,19 +276,26 @@ def get_stats():
 
     Query params:
     - period: all_time | this_year | last_year | this_month | this_week | last_30d (default: all_time)
+    - activity_class: cycling | running | other | all (default: all). Scopes every
+      total, breakdown and trend; records stay cycling-only unless running/other is asked for.
     """
     period = request.args.get('period', 'all_time')
     valid_periods = {'all_time', 'this_year', 'last_year', 'this_month', 'this_week', 'last_30d'}
     if period not in valid_periods:
         period = 'all_time'
+    cls = _activity_class_arg()
 
-    all_activities = _load_activities_for_stats()
-    if not all_activities:
+    cached = _load_activities_for_stats()
+    if not cached:
         return jsonify({'status': 'no_data',
                         'message': 'No activities cached. Fetch activities from Strava first.',
                         'default_speed_mph': _default_speed_mph()})
 
+    all_activities = _filter_by_activity_class(cached, cls)
     activities = _filter_activities_by_period(all_activities, period)
+    # Records compare rides (speed, elevation): a walk or a kayak shouldn't win them (#376).
+    record_pool = (_filter_by_activity_class(activities, 'cycling')
+                   if cls in ('all', 'cycling') else activities)
 
     # By-type breakdown
     type_map: Dict[str, list] = {}
@@ -318,10 +339,11 @@ def get_stats():
         'status': 'success',
         'data': {
             'period': period,
-            'total_activities_in_cache': len(all_activities),
+            'activity_class': cls,
+            'total_activities_in_cache': len(cached),
             'summary': _compute_summary(activities),
             'default_speed_mph': _default_speed_mph(),
-            'records': _compute_records(activities),
+            'records': _compute_records(record_pool),
             'by_type': by_type,
             'by_week': by_week,
             'by_month': by_month,
@@ -342,6 +364,7 @@ def get_calendar_stats():
     Query params:
     - year: int, required
     - month: int 1-12, required
+    - activity_class: cycling | running | other | all (default: all)
     """
     import calendar as _calendar
 
@@ -353,13 +376,14 @@ def get_calendar_stats():
     except (TypeError, ValueError):
         return jsonify({'status': 'error', 'message': 'year and month query params are required (month 1-12)'}), 400
 
-    all_activities = _load_activities_for_stats()
+    cached = _load_activities_for_stats()
+    month_pool = _filter_by_activity_class(cached, _activity_class_arg())
 
     days_in_month = _calendar.monthrange(year, month)[1]
     day_buckets: Dict[int, list] = {d: [] for d in range(1, days_in_month + 1)}
     month_prefix = f'{year:04d}-{month:02d}'
 
-    for a in all_activities:
+    for a in month_pool:
         local_date = _activity_local_date_str(a)
         if not local_date or not local_date.startswith(month_prefix):
             continue
@@ -383,7 +407,8 @@ def get_calendar_stats():
 
     month_activities = [a for acts in day_buckets.values() for a in acts]
 
-    dates = sorted(d for d in (_activity_local_date_str(a) for a in all_activities) if d)
+    # Cache coverage is about what's been synced, so it ignores the sport filter.
+    dates = sorted(d for d in (_activity_local_date_str(a) for a in cached) if d)
     cache_earliest = dates[0] if dates else None
     cache_latest = dates[-1] if dates else None
 

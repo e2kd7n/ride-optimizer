@@ -23,6 +23,7 @@ from flask import Blueprint, current_app, jsonify, request
 from app.extensions import limiter
 from app.jobs.job_state import claim_job, job_started
 from src.secure_logger import SecureLogger
+from src.sport_types import ACTIVITY_CLASSES, activity_class
 
 logger = SecureLogger(__name__)
 
@@ -552,6 +553,7 @@ def get_activities():
     Query params:
     - gear_id: filter by gear ID
     - sport_type: filter by sport type
+    - activity_class: cycling | running | other | all (default: all)
     - period: all_time | this_year | last_year | this_month | this_week | last_30d
     - sort: date_desc | date_asc | distance_desc | speed_desc | elevation_desc
     - limit: max results (default 200)
@@ -607,6 +609,9 @@ def get_activities():
 
     if gear_id:
         activities = [a for a in activities if a.gear_id == gear_id]
+    cls = (request.args.get('activity_class') or '').strip().lower()
+    if cls in ACTIVITY_CLASSES and cls != 'all':
+        activities = [a for a in activities if activity_class(a) == cls]
     if sport_type:
         activities = [a for a in activities if (a.sport_type or a.type) == sport_type]
 

@@ -5,6 +5,11 @@
 const api = new APIClient('/api');
 
 let currentPeriod = 'this_year';
+// Which sports the page counts (cycling | running | other | all). Defaults to cycling so
+// walks and workouts don't show up as "Rides"; the choice is remembered per browser.
+const ACTIVITY_CLASSES = ['cycling', 'running', 'other', 'all'];
+const CLASS_STORAGE_KEY = 'reports.activityClass';
+let currentClass = loadStoredClass();
 let currentGearId = null;   // null = all gear
 let statsData = null;       // last /api/stats response
 let gearData = null;        // last /api/stats/gear response
@@ -15,6 +20,7 @@ let gearMeta = {};          // gear_id -> gear object
 // -----------------------------------------------------------------------
 document.addEventListener('DOMContentLoaded', () => {
     bindPeriodButtons();
+    bindClassButtons();
     bindGearControls();
     bindActivityFilters();
     loadStats();
@@ -38,12 +44,53 @@ function bindPeriodButtons() {
 }
 
 // -----------------------------------------------------------------------
+// Activity class buttons
+// -----------------------------------------------------------------------
+function loadStoredClass() {
+    try {
+        const v = localStorage.getItem(CLASS_STORAGE_KEY);
+        if (ACTIVITY_CLASSES.includes(v)) return v;
+    } catch (e) { /* storage blocked: fall back to the default */ }
+    return 'cycling';
+}
+
+function bindClassButtons() {
+    const buttons = document.querySelectorAll('.class-btn');
+    const markActive = () => buttons.forEach(b => {
+        const on = b.dataset.class === currentClass;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    markActive();
+    buttons.forEach(btn => {
+        btn.addEventListener('click', () => {
+            if (btn.dataset.class === currentClass) return;
+            currentClass = btn.dataset.class;
+            try { localStorage.setItem(CLASS_STORAGE_KEY, currentClass); } catch (e) { /* ignore */ }
+            markActive();
+            // A sport type from the old class (e.g. Walk) would empty the list under the new one.
+            document.getElementById('activity-type-filter').value = '';
+            loadStats();
+            loadActivities();
+            loadCalendar();
+        });
+    });
+}
+
+// "Rides" only when the page is counting rides.
+function unitNoun(n) {
+    const ride = currentClass === 'cycling';
+    if (n === 1) return ride ? 'ride' : 'activity';
+    return ride ? 'rides' : 'activities';
+}
+
+// -----------------------------------------------------------------------
 // Stats loading
 // -----------------------------------------------------------------------
 async function loadStats() {
     setLoading(true);
     try {
-        const resp = await api.get(`/stats?period=${currentPeriod}`);
+        const resp = await api.get(`/stats?period=${currentPeriod}&activity_class=${currentClass}`);
         if (resp.status === 'no_data') {
             showNoData('No activities cached. Use Settings → Fetch Activities to sync from Strava.');
             return;
@@ -53,6 +100,7 @@ async function loadStats() {
         renderHeadlineStats(statsData.summary);
         renderRecords(statsData.records);
         renderTypeBreakdown(statsData.by_type);
+        populateTypeFilter(statsData.by_type);
         renderMonthlyChart(statsData.by_month);
         renderDistributionChart(statsData.speed_distribution, 'speed-chart', 'speed-chart-label', 'mph');
         renderDistributionChart(statsData.elevation_distribution, 'elevation-chart', 'elevation-chart-label', 'ft');
@@ -65,6 +113,7 @@ async function loadStats() {
 
 function renderHeadlineStats(s) {
     setText('stat-rides', fmt(s.total_rides));
+    setText('stat-rides-label', currentClass === 'cycling' ? 'Rides' : 'Activities');
     // Backend returns distance in miles (`_mi` fields). Label is dynamic per unit
     // preference (#375b) — the value must convert too, or a metric user sees a
     // "Kilometers" label on a number that's still in miles.
@@ -74,9 +123,9 @@ function renderHeadlineStats(s) {
     setText('stat-distance-label', distUnit === 'km' ? 'Kilometers' : 'Miles');
     setText('stat-time', fmt(s.total_time_h));
     setText('stat-elevation', fmtInt(s.total_elevation_ft));
-    setText('stat-avg-distance', s.total_rides ? `avg ${fmt(toDisplayDistance(s.avg_distance_mi))} ${distUnit} / ride` : '');
+    setText('stat-avg-distance', s.total_rides ? `avg ${fmt(toDisplayDistance(s.avg_distance_mi))} ${distUnit} / ${unitNoun(1)}` : '');
     setText('stat-avg-speed', s.avg_speed_mph ? `avg ${fmt(s.avg_speed_mph)} mph` : '');
-    setText('stat-avg-elevation', s.avg_elevation_ft ? `avg ${fmtInt(s.avg_elevation_ft)} ft / ride` : '');
+    setText('stat-avg-elevation', s.avg_elevation_ft ? `avg ${fmtInt(s.avg_elevation_ft)} ft / ${unitNoun(1)}` : '');
 
     // Secondary stats (Avg HR / Kilojoules / Kudos): hide whichever are null/zero, and
     // reflow the remaining columns evenly rather than leaving a blank gap (#369a).
@@ -107,9 +156,19 @@ function renderHeadlineStats(s) {
 // the 1000-activity page-size limit /api/activities used to impose.
 function renderRecords(r) {
     const qualifierEl = document.getElementById('records-qualifier');
-    if (qualifierEl) qualifierEl.textContent = (r && Object.keys(r).length) ? '(cycling only)' : '';
+    // Records are cycling-only under Cycling and All; Running/Other rank that class instead.
+    const qualifier = { cycling: '(cycling only)', all: '(cycling only)', running: '(running)', other: '(other sports)' };
+    if (qualifierEl) qualifierEl.textContent = (r && Object.keys(r).length) ? qualifier[currentClass] : '';
 
-    if (!r || !Object.keys(r).length) return;
+    if (!r || !Object.keys(r).length) {
+        // Clear, or the previous filter's records stay on screen under the new one.
+        ['longest', 'elev', 'speed', 'kj'].forEach(k => {
+            setText(`rec-${k}`, '—');
+            setText(`rec-${k}-name`, '—');
+            setText(`rec-${k}-date`, '');
+        });
+        return;
+    }
 
     if (r.longest_ride) {
         setText('rec-longest', `${fmt(r.longest_ride.distance_mi)} mi`);
@@ -136,6 +195,21 @@ function renderRecords(r) {
     }
 }
 
+// Sport-type dropdown on the activity list: only the types present for this class + period.
+function populateTypeFilter(byType) {
+    const sel = document.getElementById('activity-type-filter');
+    const prev = sel.value;
+    const types = (byType || []).map(t => t.sport_type);
+    sel.innerHTML = '<option value="">All Types</option>' +
+        types.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+    if (prev && types.includes(prev)) {
+        sel.value = prev;
+    } else if (prev) {
+        sel.value = '';
+        loadActivities();
+    }
+}
+
 function renderTypeBreakdown(byType) {
     const el = document.getElementById('type-breakdown');
     if (!byType || !byType.length) { el.innerHTML = '<div class="text-muted small">No data</div>'; return; }
@@ -148,7 +222,7 @@ function renderTypeBreakdown(byType) {
                 <span class="fw-medium fs-sm">${escapeHtml(t.sport_type)}</span>
             </div>
             <div class="d-flex gap-3 text-end">
-                <span class="metric-pill"><strong>${fmt(t.total_rides)}</strong> rides</span>
+                <span class="metric-pill"><strong>${fmt(t.total_rides)}</strong> ${t.total_rides === 1 ? 'activity' : 'activities'}</span>
                 <span class="metric-pill"><strong>${fmt(t.total_distance_mi)}</strong> mi</span>
                 <span class="metric-pill"><strong>${fmtInt(t.total_elevation_ft)}</strong> ft</span>
             </div>
@@ -320,7 +394,7 @@ async function loadActivities() {
     const sportType = document.getElementById('activity-type-filter').value;
     const sort = document.getElementById('activity-sort').value;
 
-    let url = `/activities?period=${currentPeriod}&sort=${sort}&limit=200`;
+    let url = `/activities?period=${currentPeriod}&activity_class=${currentClass}&sort=${sort}&limit=200`;
     if (currentGearId && currentGearId !== '__unassigned__') url += `&gear_id=${encodeURIComponent(currentGearId)}`;
     if (sportType) url += `&sport_type=${encodeURIComponent(sportType)}`;
 
@@ -439,7 +513,7 @@ async function loadCalendar() {
     summaryEl.textContent = '';
 
     try {
-        const resp = await api.get(`/stats/calendar?year=${calYear}&month=${calMonth}`);
+        const resp = await api.get(`/stats/calendar?year=${calYear}&month=${calMonth}&activity_class=${currentClass}`);
         if (resp.status !== 'success') throw new Error(resp.message || 'Error');
         renderCalendar(resp.data);
     } catch (e) {
@@ -470,7 +544,7 @@ function renderCalendar(data) {
             cls.push('cal-has-activity');
             const opacity = 0.35 + 0.65 * (d.count / maxCount);
             opacityAttr = `data-opacity="${opacity.toFixed(2)}"`;
-            title = `${d.date}: ${d.count} ${d.count === 1 ? 'ride' : 'rides'}, ${fmt(d.distance_mi)} mi`;
+            title = `${d.date}: ${d.count} ${unitNoun(d.count)}, ${fmt(d.distance_mi)} mi`;
         }
         return `<div class="${cls.join(' ')}" ${opacityAttr} title="${escapeHtml(title)}">
             <span>${dayNum}</span>${d.count > 0 ? `<span class="cal-day-count">${d.count}</span>` : ''}
@@ -481,7 +555,7 @@ function renderCalendar(data) {
     grid.querySelectorAll('.cal-day[data-opacity]').forEach(day => { day.style.opacity = day.dataset.opacity; });
 
     if (s.total_rides > 0) {
-        summaryEl.textContent = `${s.total_rides} ${s.total_rides === 1 ? 'ride' : 'rides'} · ${fmt(s.total_distance_mi)} mi · ${fmtInt(s.total_elevation_ft)} ft this month`;
+        summaryEl.textContent = `${s.total_rides} ${unitNoun(s.total_rides)} · ${fmt(s.total_distance_mi)} mi · ${fmtInt(s.total_elevation_ft)} ft this month`;
     } else {
         summaryEl.textContent = 'No activities cached for this month — use "Backfill this month" if you expect rides here.';
     }
