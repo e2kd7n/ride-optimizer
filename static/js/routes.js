@@ -172,7 +172,7 @@
         }
 
         try {
-            state.mapInstance = L.map('routes-map').setView([41.8781, -87.6298], 11); // Default to Chicago
+            state.mapInstance = L.map('routes-map').setView([39.8283, -98.5795], 4); // Neutral placeholder; fitBounds() re-centres on the routes once they load
             L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
                 maxZoom: 19

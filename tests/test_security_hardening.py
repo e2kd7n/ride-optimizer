@@ -60,10 +60,10 @@ class TestProxyFix:
         # Exercise the app's configured middleware around a capturing app.
         monkeypatch.setattr(proxy, 'app', capture)
         environ = EnvironBuilder(path='/', headers={
-            'X-Forwarded-For': '192.168.4.23', 'X-Forwarded-Proto': 'https'},
+            'X-Forwarded-For': '192.0.2.23', 'X-Forwarded-Proto': 'https'},
             environ_base={'REMOTE_ADDR': '127.0.0.1'}).get_environ()
         list(proxy(environ, lambda *a, **k: None))
-        assert seen == {'addr': '192.168.4.23', 'scheme': 'https'}
+        assert seen == {'addr': '192.0.2.23', 'scheme': 'https'}
 
 
 @pytest.mark.unit

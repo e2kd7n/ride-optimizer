@@ -87,7 +87,7 @@ log "✓ Cleanup complete"
 
 # Push backups to GitHub
 log_section "Pushing Backups to GitHub"
-BACKUP_REPO="https://github.com/e2kd7n/backups.git"
+BACKUP_REPO="${BACKUP_REPO_URL:-https://github.com/e2kd7n/backups.git}"
 # Embed GH_TOKEN in the clone URL when present so this works unattended (no
 # ambient credential helper on Pi cron); falls back to the plain URL so
 # interactive runs on a machine with `gh auth setup-git` keep working as-is.
@@ -95,7 +95,7 @@ BACKUP_REPO="https://github.com/e2kd7n/backups.git"
 # .git/config would carry it) is removed via trap below even on failure.
 BACKUP_REPO_AUTH="$BACKUP_REPO"
 if [ -n "${GH_TOKEN:-}" ]; then
-    BACKUP_REPO_AUTH="https://x-access-token:${GH_TOKEN}@github.com/e2kd7n/backups.git"
+    BACKUP_REPO_AUTH="${BACKUP_REPO/https:\/\//https://x-access-token:${GH_TOKEN}@}"
 fi
 TEMP_BACKUP_CLONE=$(mktemp -d)
 trap 'rm -rf "$TEMP_BACKUP_CLONE"' EXIT
@@ -266,7 +266,7 @@ fi
 # 9. Summary
 log_section "Maintenance Summary"
 echo "" | tee -a "$MAINTENANCE_LOG"
-echo -e "${GREEN}✓ Backups created in $BACKUP_DIR (and pushed to github.com/e2kd7n/backups)${NC}" | tee -a "$MAINTENANCE_LOG"
+echo -e "${GREEN}✓ Backups created in $BACKUP_DIR (and pushed to $BACKUP_REPO)${NC}" | tee -a "$MAINTENANCE_LOG"
 echo -e "${GREEN}✓ Issue management running in background${NC}" | tee -a "$MAINTENANCE_LOG"
 echo -e "${GREEN}✓ Maintenance log: $MAINTENANCE_LOG${NC}" | tee -a "$MAINTENANCE_LOG"
 echo "" | tee -a "$MAINTENANCE_LOG"

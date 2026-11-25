@@ -26,7 +26,7 @@ if [ ! -d "$BACKUP_REPO_PATH" ]; then
     echo "❌ Error: Backups repository not found at $BACKUP_REPO_PATH"
     echo ""
     echo "Clone it first:"
-    echo "  git clone https://github.com/e2kd7n/backups.git ~/dev/backups"
+    echo "  git clone ${BACKUP_REPO_URL:-<your-private-backups-repo-url>} ~/dev/backups"
     exit 1
 fi
 

@@ -4,11 +4,14 @@
 // from a given code directory and prints independent metrics.
 //
 // usage:
-//   ssh -N -L 18083:127.0.0.1:18083 admin@pi4        # tunnel to the app (separate shell)
+//   ssh -N -L 18083:127.0.0.1:18083 <user>@<server>  # tunnel to the app (separate shell)
 //   node scripts/explore_benchmark/e2e.js <codeDir> [label] [direction|""] ['{"refineRouteOpt":...}']
 //   codeDir holds explore.js, explore-refine.js, exploration-worker.js — e.g. "$(pwd)/static/js",
 //   or a folder of files from `git show origin/main:static/js/<file>` for a baseline.
-//   Env: SCENARIO=loop (default) | ptp; E2E_OUT=<dir> for the e2e-<label>.json route dump.
+//   Env: SCENARIO=loop (default) | ptp | short; E2E_OUT=<dir> for the e2e-<label>.json route dump;
+//        E2E_BASE=<api base> (default http://localhost:18083/api);
+//        E2E_SCENARIOS=<file.json> to replace the built-in scenarios with your own area —
+//        same shape as SCENARIOS below ({ name: { start, end, area, view?, km } }).
 // Uses real ORS calls through the app (~10 per run; the backend memoizes repeats).
 // Lake Michigan is approximated by a shoreline polyline (SHORE below) so the
 // run doesn't depend on the Overpass water lookup.
@@ -23,20 +26,24 @@
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const codeDir = path.resolve(process.argv[2]);
 const label = process.argv[3] || path.basename(codeDir);
-const BASE = 'http://localhost:18083/api';
+const BASE = process.env.E2E_BASE || 'http://localhost:18083/api';
 
-// Default scenario: Edgewater start, drawn box over Skokie/Lincolnwood/West
-// Ridge, 150 min at 16 mph, Loop, Fill gaps, z17. SCENARIO=ptp switches to
-// a wild point-to-point (West Ridge -> Rosehill) over the same area, like the
-// 2026-11-08 pigtail screenshot.
-const SCENARIOS = {
-    loop: { start: { lat: 41.9880, lon: -87.6630 }, end: null, area: [41.983, -87.765, 42.062, -87.655], km: 40 * 1.609344 },
-    ptp: { start: { lat: 41.9985, lon: -87.6930 }, end: { lat: 41.9875, lon: -87.6925 }, area: [41.975, -87.775, 42.050, -87.665], km: 35 * 1.609344 },
-    // 2026-11-09 screenshot: no drawn area, coverage = the map viewport, 24.9 mi
-    // loop. Came back 102 mi because the cluster sweep cascaded.
-    short: { start: { lat: 41.9905, lon: -87.6640 }, end: null, area: null, view: [41.92, -87.93, 42.08, -87.62], km: 24.9 * 1.609344 },
+// Built-in scenarios (north-side Chicago, coarse ~1 km start points): a loop
+// with a drawn box to the north-west, 150 min at 16 mph, Fill gaps, z17;
+// SCENARIO=ptp is a point-to-point over the same area; SCENARIO=short has no
+// drawn area (coverage = the map viewport). The SHORE polyline below is the
+// Lake Michigan shoreline these scenarios need — replace it (or set it to [])
+// along with E2E_SCENARIOS when benchmarking elsewhere.
+const BUILTIN_SCENARIOS = {
+    loop: { start: { lat: 41.99, lon: -87.66 }, end: null, area: [41.983, -87.765, 42.062, -87.655], km: 40 * 1.609344 },
+    ptp: { start: { lat: 42.00, lon: -87.69 }, end: { lat: 41.99, lon: -87.69 }, area: [41.975, -87.775, 42.050, -87.665], km: 35 * 1.609344 },
+    short: { start: { lat: 41.99, lon: -87.66 }, end: null, area: null, view: [41.92, -87.93, 42.08, -87.62], km: 24.9 * 1.609344 },
 };
+const SCENARIOS = process.env.E2E_SCENARIOS
+    ? JSON.parse(fs.readFileSync(process.env.E2E_SCENARIOS, 'utf8'))
+    : BUILTIN_SCENARIOS;
 const SC = SCENARIOS[process.env.SCENARIO || 'loop'];
+if (!SC) throw new Error(`Unknown SCENARIO "${process.env.SCENARIO}" (have: ${Object.keys(SCENARIOS).join(', ')})`);
 const START = SC.start, END = SC.end;
 const AREA = SC.area;                                      // [S, W, N, E] or null
 const HORIZON = AREA || SC.view;                           // what coverage is loaded for

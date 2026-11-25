@@ -23,7 +23,7 @@ done
 if [[ -z "$BACKUP_REPO_PATH" ]]; then
     echo "❌ Backups repo not found. Expected at ~/dev/backups or ~/backups."
     echo "   Clone it first:"
-    echo "     git clone https://github.com/e2kd7n/backups.git ~/dev/backups"
+    echo "     git clone ${BACKUP_REPO_URL:-<your-private-backups-repo-url>} ~/dev/backups"
     exit 1
 fi
 

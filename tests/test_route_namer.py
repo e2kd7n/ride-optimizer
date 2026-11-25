@@ -188,8 +188,8 @@ class TestNormalizeStreetName:
         assert namer._normalize_street_name('Oak St') == 'Oak St'
 
     def test_with_equivalent(self, namer):
-        namer.equivalent_streets = {'North Simonds Drive': 'Lakefront Trail'}
-        assert namer._normalize_street_name('North Simonds Drive') == 'Lakefront Trail'
+        namer.equivalent_streets = {'North Shore Drive': 'River Trail'}
+        assert namer._normalize_street_name('North Shore Drive') == 'River Trail'
 
     def test_none_passthrough(self, namer):
         namer.equivalent_streets = {}

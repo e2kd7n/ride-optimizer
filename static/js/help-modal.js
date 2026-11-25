@@ -90,6 +90,18 @@
             ? 'Quick guides to the main features.'
             : 'Hover over a tutorial to see it in action.';
 
+        // PROJECT_REPO_URL (server env) reaches the page via the navbar's
+        // data-repo-url; no URL configured → no "Full User Guide" link.
+        const repoEl = document.querySelector('[data-repo-url]');
+        const repoUrl = repoEl ? (repoEl.dataset.repoUrl || '') : '';
+        const guideLink = /^https:\/\//.test(repoUrl)
+            ? `<a href="${window.escapeHtml ? window.escapeHtml(repoUrl) : repoUrl}/wiki"
+                   target="_blank" rel="noopener noreferrer"
+                   class="btn btn-outline-secondary btn-sm">
+                    <i class="bi bi-book me-1" aria-hidden="true"></i>Full User Guide
+                </a>`
+            : '';
+
         return `
 <div class="modal fade" id="helpModal" tabindex="-1"
      aria-labelledby="helpModalLabel" aria-modal="true" role="dialog">
@@ -109,11 +121,7 @@
                 </div>
             </div>
             <div class="modal-footer">
-                <a href="https://github.com/e2kd7n/ride-optimizer/wiki"
-                   target="_blank" rel="noopener noreferrer"
-                   class="btn btn-outline-secondary btn-sm">
-                    <i class="bi bi-book me-1" aria-hidden="true"></i>Full User Guide
-                </a>
+                ${guideLink}
                 <button type="button" class="btn btn-secondary btn-sm"
                         data-bs-dismiss="modal">Close</button>
             </div>

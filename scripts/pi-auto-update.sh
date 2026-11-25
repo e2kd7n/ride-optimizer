@@ -13,9 +13,16 @@ cd "$SCRIPT_DIR/.."
 # shellcheck source=utilities.sh
 source "$SCRIPT_DIR/utilities.sh"
 
-REGISTRY="ghcr.io"
-IMAGE_OWNER="e2kd7n"
-REMOTE_IMAGE="${REGISTRY}/${IMAGE_OWNER}/ride-optimizer:latest"
+# Load RIDE_OPTIMIZER_IMAGE / RIDE_OPTIMIZER_CONTAINER from .env when present
+# (systemd runs this without the user's shell environment).
+if [ -f .env ]; then
+    _env_image=$(grep -E '^RIDE_OPTIMIZER_IMAGE=' .env | tail -1 | cut -d= -f2- | tr -d '"'"'" || true)
+    _env_container=$(grep -E '^RIDE_OPTIMIZER_CONTAINER=' .env | tail -1 | cut -d= -f2- | tr -d '"'"'" || true)
+    RIDE_OPTIMIZER_IMAGE="${RIDE_OPTIMIZER_IMAGE:-$_env_image}"
+    RIDE_OPTIMIZER_CONTAINER="${RIDE_OPTIMIZER_CONTAINER:-$_env_container}"
+fi
+REMOTE_IMAGE="${RIDE_OPTIMIZER_IMAGE:-ghcr.io/e2kd7n/ride-optimizer:latest}"
+CONTAINER_NAME="${RIDE_OPTIMIZER_CONTAINER:-ride-optimizer}"
 FORCE=false
 [ "${1:-}" = "--force" ] && FORCE=true
 
@@ -25,7 +32,7 @@ _on_exit() {
     local exit_code=$?
     if [ "$exit_code" -ne 0 ]; then
         echo -e "${RED}✗ Auto-update failed (exit $exit_code) — last 30 container log lines:${NC}"
-        podman logs --tail=30 ride-optimizer 2>/dev/null || true
+        podman logs --tail=30 "$CONTAINER_NAME" 2>/dev/null || true
         start_spinner "Pruning dangling images left by failed update"
         podman image prune -f 2>/dev/null || true
         stop_spinner ok
@@ -127,7 +134,7 @@ rm -f "$PULL_LOG"
 # earlier run whose pull succeeded but whose deploy failed), so the Pi could
 # sit on a stale container indefinitely while every run reported "unchanged".
 PULLED_ID=$(podman image inspect "$REMOTE_IMAGE" --format '{{.Id}}' 2>/dev/null || echo "")
-RUNNING_ID=$(podman inspect ride-optimizer --format '{{.Image}}' 2>/dev/null || echo "")
+RUNNING_ID=$(podman inspect "$CONTAINER_NAME" --format '{{.Image}}' 2>/dev/null || echo "")
 
 if [ -n "$RUNNING_ID" ] && [ "$RUNNING_ID" = "$PULLED_ID" ] && [ "$FORCE" = false ]; then
     section "Summary" "🚲"
@@ -161,8 +168,8 @@ podman-compose up -d &>/dev/null
 stop_spinner ok
 
 wait_for "Waiting for app to become healthy" 180 5 \
-    bash -c "[ \"\$(podman inspect --format='{{.State.Health.Status}}' ride-optimizer 2>/dev/null)\" = healthy ]" \
-    || { echo -e "  ${RED}❌ ride-optimizer did not become healthy after 180s.${NC}"; exit 1; }
+    bash -c "[ \"\$(podman inspect --format='{{.State.Health.Status}}' $CONTAINER_NAME 2>/dev/null)\" = healthy ]" \
+    || { echo -e "  ${RED}❌ $CONTAINER_NAME did not become healthy after 180s.${NC}"; exit 1; }
 
 # Remove any images that are now untagged (the superseded build).
 start_spinner "Cleaning up superseded images"

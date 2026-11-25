@@ -31,9 +31,28 @@ def load_route_groups() -> Dict:
     return {'groups': data.get('route_groups', [])}
 
 
+# Last-resort centre when neither the home location nor map.default_center is
+# configured: the geographic centre of the contiguous US (no personal data).
+_FALLBACK_CENTER = [39.8283, -98.5795]
+
+
 def get_default_center() -> List[float]:
-    """Get default map center (Chicago area)."""
-    return [41.8781, -87.6298]
+    """Default map centre: the configured home location (HOME_LATITUDE /
+    HOME_LONGITUDE), else ``visualization.map.default_center`` in config.yaml,
+    else a neutral fallback."""
+    try:
+        from src.config_manager import ConfigManager
+        config = ConfigManager.get_instance()
+        lat = config.get('location.home.latitude')
+        lon = config.get('location.home.longitude')
+        if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+            return [float(lat), float(lon)]
+        center = config.get('visualization.map.default_center')
+        if isinstance(center, (list, tuple)) and len(center) == 2:
+            return [float(center[0]), float(center[1])]
+    except Exception as e:  # config unavailable (tests, CLI) - fall through
+        logger.debug("Default map centre lookup failed: %s", e)
+    return list(_FALLBACK_CENTER)
 
 
 def _safe_name(source: Dict, default: str) -> str:

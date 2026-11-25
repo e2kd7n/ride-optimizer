@@ -1,7 +1,9 @@
 services:
   ride-optimizer:
-    image: ghcr.io/e2kd7n/ride-optimizer:latest
-    container_name: ride-optimizer
+    # Override in .env to pull your own build (RIDE_OPTIMIZER_IMAGE) or to run
+    # more than one copy (RIDE_OPTIMIZER_CONTAINER).
+    image: ${RIDE_OPTIMIZER_IMAGE:-ghcr.io/e2kd7n/ride-optimizer:latest}
+    container_name: ${RIDE_OPTIMIZER_CONTAINER:-ride-optimizer}
     restart: unless-stopped
 
     env_file:
@@ -39,7 +41,7 @@ services:
     # jobs run inside this container via `podman exec` and hit 127.0.0.1
     # directly, so they're unaffected.
     ports:
-      - "127.0.0.1:18083:${APP_PORT:-8083}"
+      - "${HOST_BIND_ADDRESS:-127.0.0.1}:${HOST_PORT:-18083}:${APP_PORT:-8083}"
 
     volumes:
       - ./data:/app/data

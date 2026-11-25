@@ -134,7 +134,7 @@ class TestStravaDataFetcher:
                 distance=100000.0, moving_time=10000, elapsed_time=10100,
                 total_elevation_gain=500.0, average_speed=10.0, max_speed=15.0,
                 start_latlng=(41.8781, -87.6298),
-                end_latlng=(41.9819, -87.7278),
+                end_latlng=(41.98, -87.73),
                 polyline="poly2"
             ),
             Activity(

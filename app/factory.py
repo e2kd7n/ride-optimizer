@@ -147,6 +147,12 @@ def _register_blueprints(app: Flask) -> None:
     # templates/partials/ so they're not duplicated across pages — #470)
     from flask import render_template, send_from_directory
 
+    @app.context_processor
+    def _inject_repo_url():
+        """Expose PROJECT_REPO_URL (Documentation / Report Issue / User Guide
+        links) to templates. Empty string hides those links."""
+        return {'repo_url': (os.environ.get('PROJECT_REPO_URL') or '').rstrip('/')}
+
     @app.route('/')
     @app.route('/index.html')
     def index():

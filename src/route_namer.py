@@ -76,12 +76,10 @@ class RouteNamer:
         self.terrain_hilly_threshold = self.config.get('route_naming.terrain_hilly_threshold', 30) if config else 30
         self.commute_sampling_density = self.config.get('route_naming.commute_sampling_density', 20) if config else 20
         
-        # Load equivalent streets from config (parallel routes that should be treated as the same)
-        default_equivalent_streets = {
-            'North Simonds Drive': 'Lakefront Trail',
-            'South Simonds Drive': 'Lakefront Trail',
-            'Simonds Drive': 'Lakefront Trail',
-        }
+        # Load equivalent streets from config (parallel routes that should be treated
+        # as the same). Location-specific, so there are no built-in defaults - set
+        # route_naming.equivalent_streets in config/config.yaml.
+        default_equivalent_streets = {}
         self.equivalent_streets = self.config.get('route_naming.equivalent_streets', default_equivalent_streets) if config else default_equivalent_streets
         
         # Initialize geocoder with configurable settings
@@ -560,7 +558,7 @@ class RouteNamer:
         for i, point in enumerate(sample_points):
             location_info = self._get_location_details(point)
             raw_street = location_info.get('street') if location_info else None
-            # Normalize street name to handle equivalents (e.g., Simonds Drive → Lakefront Trail)
+            # Normalize street name to handle equivalents (per route_naming.equivalent_streets)
             street = self._normalize_street_name(raw_street)
             highway_type = location_info.get('highway_type') if location_info else None
             

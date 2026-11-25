@@ -37,7 +37,9 @@ def mock_config():
     config = Mock(spec=ConfigManager)
     config.get = Mock(side_effect=lambda key, default=None: {
         'cache_dir': '/tmp/test_cache',
-        'data_dir': '/tmp/test_data'
+        'data_dir': '/tmp/test_data',
+        'location.home.latitude': 41.88,   # synthetic test location
+        'location.home.longitude': -87.63,
     }.get(key, default))
     return config
 
@@ -930,6 +932,14 @@ class TestAnalyzeRideWeather:
         result = planner_service._analyze_ride_weather(50.0, 2.0, far_date)
         assert result['available'] is False
         assert '14 days' in result['message']
+
+    def test_home_location_not_configured(self, planner_service):
+        planner_service.config.get = Mock(side_effect=lambda key, default=None: default)
+        planner_service.weather_service.get_daily_forecast = Mock()
+        result = planner_service._analyze_ride_weather(50.0, 2.0, date.today())
+        assert result['available'] is False
+        assert 'HOME_LATITUDE' in result['message']
+        planner_service.weather_service.get_daily_forecast.assert_not_called()
 
     def test_no_forecast_data(self, planner_service):
         planner_service.weather_service.get_daily_forecast = Mock(return_value=None)

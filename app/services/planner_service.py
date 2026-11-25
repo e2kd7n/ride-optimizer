@@ -613,11 +613,17 @@ class PlannerService:
                     'recommendations': []
                 }
             
-            # Get forecast (use home location from config if available)
-            # For now, use a default location - in production this should use
-            # the ride's actual location
-            home_lat = self.config.get('location.home.lat', 41.8781)
-            home_lon = self.config.get('location.home.lon', -87.6298)
+            # Forecast at the configured home location (HOME_LATITUDE/LONGITUDE).
+            # Ideally this would use the ride's own start point.
+            home_lat = self.config.get('location.home.latitude')
+            home_lon = self.config.get('location.home.longitude')
+            if home_lat is None or home_lon is None:
+                return {
+                    'available': False,
+                    'message': 'Home location not configured (set HOME_LATITUDE/HOME_LONGITUDE in .env)',
+                    'suitability': 'unknown',
+                    'recommendations': []
+                }
             
             forecast = self.weather_service.get_daily_forecast(
                 home_lat, home_lon, days=days_ahead + 1
