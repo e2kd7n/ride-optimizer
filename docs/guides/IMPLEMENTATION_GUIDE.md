@@ -95,8 +95,8 @@ pip install -r requirements.txt
 
 Create `.env`:
 ```
-STRAVA_CLIENT_ID=210778
-STRAVA_CLIENT_SECRET=6ca357f46999a4ed14715c3de7fa2cfbbd0fee3e
+STRAVA_CLIENT_ID=your_client_id_here
+STRAVA_CLIENT_SECRET=your_client_secret_here
 ```
 
 Create `config/config.yaml` (see TECHNICAL_SPEC.md for full content)
