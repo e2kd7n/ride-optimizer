@@ -205,3 +205,70 @@ class GarminService:
         except Exception as e:
             logger.debug(f"Failed to encode GPS track for Garmin activity {activity_id}: {e}")
             return None
+
+    # ------------------------------------------------------------------
+    # Data Cleanup support (#630/#631)
+    # ------------------------------------------------------------------
+
+    def _require(self):
+        if not self.is_connected():
+            raise RuntimeError('Garmin not connected')
+        return self._client()
+
+    def fetch_history(self, progress_callback: Optional[Callable[[int], None]] = None,
+                      max_activities: int = 100_000) -> List[Dict[str, Any]]:
+        """The entire activity list (summaries only, no GPS tracks), newest
+        first — paged until Garmin returns an empty page."""
+        client = self._require()
+        raw: List[Dict[str, Any]] = []
+        offset = 0
+        while len(raw) < max_activities:
+            page = client.list_activities(None, None, offset, LIST_PAGE_SIZE)
+            if not page:
+                break
+            raw.extend(page)
+            offset += len(page)
+            if progress_callback:
+                progress_callback(len(raw))
+        return raw
+
+    def device_labels(self) -> Dict[str, str]:
+        """``{deviceId: label}`` for every registered or historical device."""
+        client = self._require()
+        labels: Dict[str, str] = {}
+        for d in client.list_devices():
+            dev_id = d.get('deviceId') or d.get('unitId')
+            if dev_id is None:
+                continue
+            product = d.get('productDisplayName') or d.get('partNumber') or ''
+            nick = d.get('displayName') or d.get('deviceName') or ''
+            label = product or nick
+            if product and nick and nick != product:
+                label = f'{product} ({nick})'
+            if label:
+                labels[str(dev_id)] = label
+        return labels
+
+    def activity_device_label(self, activity_id: int) -> str:
+        """Fallback device label from one activity's metadata (uploads with no
+        device ID). One HTTP call — cache the result."""
+        data = self._require().get_activity(activity_id) or {}
+        meta = data.get('metadataDTO') or {}
+        fmt = ((meta.get('fileFormat') or {}).get('formatKey') or '').lower()
+        dev = meta.get('deviceMetaDataDTO') or {}
+        if fmt in ('tcx', 'gpx'):
+            return f'{fmt.upper()} upload'
+        if dev.get('deviceTypePk'):
+            return f"Garmin device type {dev['deviceTypePk']}"
+        if fmt:
+            return f'{fmt.upper()} file'
+        return ''
+
+    def get_activity(self, activity_id: int) -> Optional[Dict[str, Any]]:
+        return self._require().get_activity(activity_id)
+
+    def delete_activity(self, activity_id: int) -> None:
+        self._require().delete_activity(activity_id)
+
+    def rename_activity(self, activity_id: int, name: str) -> None:
+        self._require().rename_activity(activity_id, name)

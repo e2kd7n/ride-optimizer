@@ -45,6 +45,8 @@ class ServiceContainer:
         self.garmin_service = None
         self.chat_service = None
         self._chat_service_lock: threading.Lock = threading.Lock()
+        self.cleanup_service = None
+        self._cleanup_service_lock: threading.Lock = threading.Lock()
         # SettingsService is eager — constructed immediately
         from app.services.settings_service import SettingsService
         self.settings_service: SettingsService = SettingsService()
@@ -123,6 +125,7 @@ class ServiceContainer:
 
         self._initialised = True
         logger.info("Services initialized successfully")
+        self._resume_cleanup_if_pending()
 
     def refresh_services(self, *names: str) -> None:
         """Re-run init for only the named services, in place, without touching
@@ -346,3 +349,80 @@ class ServiceContainer:
             from app.services.garmin_service import GarminService
             self.garmin_service = GarminService()
         return self.garmin_service
+
+    # ------------------------------------------------------------------
+    # Data Cleanup (#628)
+    # ------------------------------------------------------------------
+
+    def get_cleanup_service(self):
+        """Return CleanupService, creating it on first access. Its
+        initialize() resumes a batch interrupted by a restart."""
+        if self.cleanup_service is None:
+            with self._cleanup_service_lock:
+                if self.cleanup_service is None:
+                    from app.services.cleanup_service import CleanupService
+                    service = CleanupService(self.get_garmin_service,
+                                             regroup=self.start_background_regroup)
+                    service.initialize()
+                    self.cleanup_service = service
+        return self.cleanup_service
+
+    def _resume_cleanup_if_pending(self) -> None:
+        """After a restart, pick a running/paused cleanup batch back up
+        without waiting for someone to open the page."""
+        import json
+        from app.services.cleanup_service import DATA_DIR, RUNNER_FILE
+        try:
+            state = json.loads((DATA_DIR / RUNNER_FILE).read_text())
+        except (OSError, ValueError):
+            return
+        if isinstance(state, dict) and state.get('status') in ('running', 'paused'):
+            try:
+                self.get_cleanup_service()
+            except Exception as exc:
+                logger.warning("Could not resume Data Cleanup runner: %s", exc)
+
+    def start_background_regroup(self, reason: str = '') -> bool:
+        """Re-run the (incremental) analysis in the background, as /api/analyze
+        does, so route grouping reflects a changed activity cache. Returns
+        False if an analysis is already running or unavailable."""
+        from datetime import datetime
+        jobs = self.jobs
+        if not jobs.analysis.try_start({
+            'status': 'running', 'phase': 'starting', 'fetched': 0, 'preview_ready': False,
+            'preview_count': 0, 'label': f'Regrouping after {reason}…' if reason else 'Starting…',
+            'started_at': datetime.now().isoformat(), 'result': None,
+            'routes_done': 0, 'routes_total': 0, 'eta_secs': None,
+        }):
+            return False
+        self.initialise()
+        analysis_service = self.analysis_service
+        if analysis_service is None:
+            jobs.analysis.reset({'status': 'idle', 'started_at': None, 'result': None})
+            return False
+
+        def _run():
+            try:
+                result = analysis_service.run_full_analysis(
+                    force_refresh=False, skip_strava_fetch=True,
+                    on_progress=jobs.analysis.update, stop_check=jobs.analysis_stop.is_set)
+                outcome = result.get('status') if isinstance(result, dict) else 'error'
+                if outcome in ('error', 'stopped'):
+                    jobs.analysis.update(status=outcome, phase=outcome, result=result,
+                                         label='Regroup did not finish — previous results kept')
+                    return
+                jobs.analysis.update(status='done', phase='done', result=result,
+                                     label=f"Done — {result.get('activities_count', 0):,} activities")
+                self.refresh_services('commute', 'planner')
+                if self.exploration_service is not None:
+                    self.exploration_service.invalidate_caches()
+            except Exception as exc:
+                logger.error("Background regroup failed: %s", exc, exc_info=True)
+                jobs.analysis.update(status='error', phase='error',
+                                     result={'status': 'error', 'message': str(exc)},
+                                     label=f'Error: {exc}')
+            finally:
+                jobs.analysis_stop.clear()
+
+        threading.Thread(target=_run, daemon=True).start()
+        return True

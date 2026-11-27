@@ -28,6 +28,31 @@ GARMIN_TIMEOUT_SECONDS = 30
 
 ACTIVITY_LIST_PATH = '/activitylist-service/activities/search/activities'
 ACTIVITY_DETAILS_PATH = '/activity-service/activity/{activity_id}/details'
+ACTIVITY_PATH = '/activity-service/activity/{activity_id}'
+DEVICES_PATHS = ('/device-service/deviceregistration/devices',
+                 '/device-service/deviceregistration/devices/historical')
+
+
+class GarminHTTPError(Exception):
+    """A Garmin call failed with an HTTP status (429 rate limit, 404 gone,
+    400 NAME_TOO_LARGE, ...). ``status`` is None for non-HTTP failures."""
+
+    def __init__(self, status: Optional[int], message: str, body: str = ''):
+        super().__init__(message)
+        self.status = status
+        self.body = body or ''
+
+
+def _wrap_http_error(e: Exception) -> GarminHTTPError:
+    inner = getattr(e, 'error', None) or e
+    resp = getattr(inner, 'response', None)
+    status = getattr(resp, 'status_code', None)
+    body = ''
+    try:
+        body = resp.text if resp is not None else ''
+    except Exception:
+        pass
+    return GarminHTTPError(status, str(e), body)
 
 
 class GarminClient(Protocol):
@@ -46,6 +71,19 @@ class GarminClient(Protocol):
 
     def activity_details(self, activity_id: int) -> Optional[Dict[str, Any]]:
         """Activity details including ``geoPolylineDTO`` (the GPS track)."""
+
+    def get_activity(self, activity_id: int) -> Optional[Dict[str, Any]]:
+        """The activity summary (incl. ``activityName`` and ``metadataDTO``);
+        None when Garmin answers 404. Other failures raise GarminHTTPError."""
+
+    def delete_activity(self, activity_id: int) -> None:
+        """Delete an activity. Raises GarminHTTPError on failure."""
+
+    def rename_activity(self, activity_id: int, name: str) -> None:
+        """Set an activity's name. Raises GarminHTTPError on failure."""
+
+    def list_devices(self) -> List[Dict[str, Any]]:
+        """Registered and historical devices (``deviceId`` + display names)."""
 
 
 class GarthClient:
@@ -96,3 +134,47 @@ class GarthClient:
                 params={'maxPolylineSize': 4000},
             )
         return details if isinstance(details, dict) else None
+
+    # -- cleanup operations (#630/#631) ------------------------------------
+
+    def _request(self, method: str, path: str, **kwargs):
+        from garth.exc import GarthException
+        try:
+            with self._lock:
+                return self._client.request(method, 'connectapi', path, api=True, **kwargs)
+        except GarthException as e:
+            raise _wrap_http_error(e) from e
+
+    def get_activity(self, activity_id: int) -> Optional[Dict[str, Any]]:
+        try:
+            resp = self._request('GET', ACTIVITY_PATH.format(activity_id=int(activity_id)))
+        except GarminHTTPError as e:
+            if e.status == 404:
+                return None
+            raise
+        if resp.status_code == 204:
+            return None
+        try:
+            data = resp.json()
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def delete_activity(self, activity_id: int) -> None:
+        self._request('DELETE', ACTIVITY_PATH.format(activity_id=int(activity_id)))
+
+    def rename_activity(self, activity_id: int, name: str) -> None:
+        self._request('PUT', ACTIVITY_PATH.format(activity_id=int(activity_id)),
+                      json={'activityId': int(activity_id), 'activityName': name})
+
+    def list_devices(self) -> List[Dict[str, Any]]:
+        devices: List[Dict[str, Any]] = []
+        for path in DEVICES_PATHS:
+            try:
+                resp = self._request('GET', path)
+                data = resp.json() if resp.status_code != 204 else []
+            except (GarminHTTPError, ValueError):
+                continue
+            if isinstance(data, list):
+                devices.extend(d for d in data if isinstance(d, dict))
+        return devices

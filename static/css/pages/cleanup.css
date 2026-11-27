@@ -1,0 +1,84 @@
+/* Data Cleanup page (#633) — Fair Weather tokens, 8px grid. */
+
+.cleanup-status-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: var(--space-3);
+}
+
+.cleanup-label {
+    font-size: var(--font-size-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--ink-soft);
+}
+
+.cleanup-value {
+    font-weight: 600;
+}
+
+.cleanup-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+}
+
+.cleanup-tabs .nav-link {
+    white-space: nowrap;
+    min-height: 44px;
+}
+
+.cleanup-card .table td {
+    border-color: var(--line);
+}
+
+.cleanup-card tr.cleanup-keep td {
+    background: var(--surface-2);
+}
+
+.cleanup-card .form-check-input[type="radio"] {
+    width: 1.25em;
+    height: 1.25em;
+    vertical-align: middle;
+}
+
+.cleanup-card .btn {
+    min-height: 40px;
+}
+
+.cleanup-platform {
+    font-weight: 600;
+}
+
+.cleanup-platform-garmin {
+    background: var(--accent);
+    color: var(--on-accent);
+}
+
+/* Neutral, not coral: coral is reserved for one CTA per screen (brand book). */
+.cleanup-platform-strava {
+    background: var(--surface-2);
+    color: var(--ink);
+    border: 1px solid var(--line);
+}
+
+.cleanup-rename-input {
+    min-width: 240px;
+    max-width: 100%;
+}
+
+.cleanup-bulk {
+    border-color: var(--accent);
+}
+
+@media (max-width: 575.98px) {
+    .cleanup-card .table td:first-child {
+        width: 1%;
+    }
+    .cleanup-rename-input {
+        display: block !important;
+        width: 100% !important;
+        margin-top: 8px;
+    }
+}

@@ -9,6 +9,7 @@ config/trainerroad_encryption_key
 config/secret_key
 config/.garmin_tokens/
 /data/cache/
+/data/cleanup/
 /data/weather_cache.json
 /data/*.json
 /data/*.db

@@ -140,6 +140,7 @@ def _register_blueprints(app: Flask) -> None:
     from app.api.stats_bp import bp as stats_bp
     from app.api.core_bp import bp as core_bp
     from app.api.chat_bp import bp as chat_bp
+    from app.api.cleanup_bp import bp as cleanup_bp
 
     app.register_blueprint(maps_api.bp)
 
@@ -186,6 +187,10 @@ def _register_blueprints(app: Flask) -> None:
     def compare_page():
         return render_template('compare.html', active_page='routes')
 
+    @app.route('/cleanup.html')
+    def cleanup_page():
+        return render_template('cleanup.html', active_page='cleanup')
+
     # Everything else (JS/CSS/images, and the remaining standalone static
     # pages: setup.html, commute.html) is served as a plain static file.
     @app.route('/<path:path>')
@@ -202,6 +207,7 @@ def _register_blueprints(app: Flask) -> None:
     app.register_blueprint(stats_bp)
     app.register_blueprint(core_bp)
     app.register_blueprint(chat_bp)
+    app.register_blueprint(cleanup_bp)
 
 
 def _register_error_handlers(app: Flask) -> None:
