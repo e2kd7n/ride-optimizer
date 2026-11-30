@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """
-Daily Analysis Cron Job — thin HTTP client.
+Daily Analysis Cron Job.
 
-Triggers the running app's /api/analyze endpoint and polls for completion
-instead of importing the analysis stack in-process. The old version loaded
-a second full copy of numpy/sklearn/folium plus the entire activity history
-on the host, outside the container's memory limit — the main cause of the
-Pi's swap spikes (#498).
+1. Asks the running app to pull new activities from every connected source
+   (HTTP, /api/sync), without its own follow-up analysis.
+2. Runs the full analysis right here, in this process (#657).
 
-Run via cron: 0 2 * * * /path/to/cron/daily_analysis.py
+This process is started inside the app container (`podman exec`, #543), so
+it counts against the container's memory limit, and its ~1 GB peak goes
+away when it exits. Until #657 it asked the web worker to run the analysis
+in a thread, and that peak stayed in the worker and was swapped out over
+the following days, crowding out the Pi's other apps (#690). The web worker
+notices the finished run and reloads the results from disk.
+
+Run via cron (see cron/crontab.template), at low CPU/I/O priority:
+    podman exec ride-optimizer nice -n 10 ionice -t -c3 python cron/daily_analysis.py
 """
 
 import logging
@@ -24,6 +30,7 @@ import requests
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+from app.jobs import analysis_process
 from src.json_storage import JSONStorage
 from src.config_manager import ConfigManager
 from src.logging_config import PIISanitizingFilter
@@ -34,12 +41,17 @@ from src.secure_logger import SecureLogger
 log_dir = project_root / 'logs'
 log_dir.mkdir(exist_ok=True)
 
+# The analysis itself now logs from this process (#657): keep its full
+# detail in cron_daily_analysis.log, and send only warnings and errors to
+# stdout, which cron appends to the shared logs/cron.log.
+_console = logging.StreamHandler()
+_console.setLevel(logging.WARNING)
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[
         logging.FileHandler(log_dir / 'cron_daily_analysis.log'),
-        logging.StreamHandler()
+        _console,
     ]
 )
 # basicConfig handlers bypass setup_logging(), so sanitize at the handler here
@@ -50,16 +62,10 @@ logger = SecureLogger(__name__)
 BASE_URL = os.getenv('RIDE_OPTIMIZER_URL',
                      f"http://127.0.0.1:{os.getenv('APP_PORT', '8083')}")
 POLL_INTERVAL_SECONDS = int(os.getenv('ANALYSIS_POLL_INTERVAL', '30'))
-TIMEOUT_SECONDS = int(os.getenv('ANALYSIS_TIMEOUT', str(3 * 60 * 60)))
-# Consecutive status polls allowed to fail (read timeout / connection error)
-# before giving up. Under memory pressure the Pi can stall the app process
-# for a minute or more mid-analysis; one slow poll used to fail the whole
-# run even though the analysis itself went on to finish.
+# Consecutive sync status polls allowed to fail (read timeout / connection
+# error) before giving up. Under memory pressure the Pi can stall the app
+# process for a minute or more.
 MAX_POLL_ERRORS = int(os.getenv('ANALYSIS_MAX_POLL_ERRORS', '10'))
-# Times to re-trigger the analysis when its job state is lost mid-run.
-# 'idle' after we started it means the gunicorn worker was replaced (worker
-# timeout or OOM kill) and took the in-process analysis thread with it.
-MAX_RESTARTS = int(os.getenv('ANALYSIS_MAX_RESTARTS', '1'))
 # Upper bound on the nightly multi-source sync (Garmin fetches one GPS track
 # per activity, sequentially).
 SYNC_TIMEOUT_SECONDS = int(os.getenv('SYNC_TIMEOUT', str(60 * 60)))
@@ -120,9 +126,10 @@ def _nightly_sync():
             logger.info("Nightly sync is turned off in Settings — skipping")
             return {'status': 'disabled'}
 
+        # analyse=False: the full analysis below covers the new rides.
         resp = session.post(
             f"{BASE_URL}/api/sync",
-            json={'window': 'incremental'},
+            json={'window': 'incremental', 'analyse': False},
             headers={'X-CSRFToken': csrf_token},
             timeout=60,
         )
@@ -169,33 +176,23 @@ def _nightly_sync():
         return {'status': 'error', 'error': str(e)[:300]}
 
 
-def _trigger_analysis():
-    """Start an analysis job over HTTP. Returns (session, started).
+def _nudge_app():
+    """Ask the app for the analysis status, so it loads the new results now.
 
-    started is False when the app answers 409 (already running). Each call
-    uses a fresh session so a re-trigger after a worker restart fetches a new
-    CSRF token instead of reusing one bound to the old worker's session.
+    It would also notice on its next request; this just saves the first
+    visitor of the morning the old results. Best effort.
     """
-    session, csrf_token = _csrf_session()
-
-    # The nightly sync (#620) already pulled from every connected source,
-    # Strava included, so the analysis only reads the cache.
-    resp = session.post(
-        f"{BASE_URL}/api/analyze",
-        json={'fetch_new': False, 'force_refresh': False},
-        headers={'X-CSRFToken': csrf_token},
-        timeout=60,
-    )
-    if resp.status_code == 409:
-        return session, False
-    resp.raise_for_status()
-    return session, True
+    try:
+        requests.get(f"{BASE_URL}/api/analyze/status", timeout=30)
+    except requests.RequestException as e:
+        logger.info(f"Could not reach the app to load the new results ({e}); "
+                    "it will load them on its next request")
 
 
 def main():
-    """Trigger analysis over HTTP and wait for it to finish."""
+    """Sync new activities, then run the full analysis in this process."""
     logger.info("=" * 60)
-    logger.info(f"Starting daily analysis cron job (via {BASE_URL})")
+    logger.info("Starting daily analysis cron job")
     logger.info("=" * 60)
 
     start_time = datetime.now()
@@ -211,57 +208,17 @@ def main():
     sync_summary = _nightly_sync()
 
     try:
-        session, started = _trigger_analysis()
-        if not started:
+        state = analysis_process.run_analysis(source='cron', lower=True)
+        if state is None:
             logger.warning("Analysis already running — skipping this cron run")
             return 0
-        logger.info("Analysis started, polling for completion...")
 
-        # Poll until the job leaves the 'running' state
-        deadline = time.monotonic() + TIMEOUT_SECONDS
-        poll_errors = 0
-        restarts = 0
-        while True:
-            if time.monotonic() > deadline:
-                raise TimeoutError(
-                    f"Analysis still running after {TIMEOUT_SECONDS}s")
-            time.sleep(POLL_INTERVAL_SECONDS)
-            try:
-                status_resp = session.get(f"{BASE_URL}/api/analyze/status",
-                                          timeout=30)
-                status_resp.raise_for_status()
-            except requests.RequestException as poll_error:
-                poll_errors += 1
-                if poll_errors > MAX_POLL_ERRORS:
-                    raise
-                logger.warning(f"Status poll failed ({poll_errors}/"
-                               f"{MAX_POLL_ERRORS}), retrying: {poll_error}")
-                continue
-            poll_errors = 0
-            snapshot = status_resp.json()
-            state = snapshot.get('status')
-            if state == 'running':
-                continue
-            if state == 'done':
-                result = snapshot.get('result') or {}
-                break
-            if state == 'idle' and restarts < MAX_RESTARTS:
-                restarts += 1
-                logger.warning("Analysis state lost (gunicorn worker "
-                               "restarted?) — re-triggering "
-                               f"({restarts}/{MAX_RESTARTS})")
-                # A 409 here means something else already started a run;
-                # either way there is now a job to poll.
-                session, _ = _trigger_analysis()
-                continue
+        result = state.get('result') or {}
+        if state.get('status') != 'done':
             raise RuntimeError(
-                f"Analysis ended with status '{state}': "
-                f"{snapshot.get('label') or snapshot.get('result')}")
-
-        # The endpoint marks the job 'done' even when run_full_analysis
-        # caught an error internally and returned an error payload (e.g.
-        # Strava auth failure) — surface that as a real failure instead of
-        # logging a bogus "completed successfully" with 0 activities.
+                f"Analysis ended with status '{state.get('status')}': {state.get('label')}")
+        # run_full_analysis reports some failures (e.g. no cached
+        # activities) as an error payload rather than an exception.
         if result.get('status') == 'error':
             raise RuntimeError(
                 f"Analysis reported an error: {result.get('message', result)}")
@@ -277,6 +234,8 @@ def main():
         status['last_analysis'] = datetime.now().isoformat()
         status['has_data'] = True
         storage.write('status.json', status)
+
+        _nudge_app()
 
         logger.info(f"Analysis completed successfully in "
                     f"{job_record['duration_seconds']:.1f}s")

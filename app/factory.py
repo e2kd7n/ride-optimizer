@@ -115,6 +115,12 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     from app.container import ServiceContainer
     app.container = ServiceContainer()  # type: ignore[attr-defined]
 
+    @app.before_request
+    def _pick_up_new_analysis_results():
+        # The analysis runs in its own process (#657); when one finishes,
+        # load its results here. Throttled to a stat every few seconds.
+        app.container.analysis_results.maybe_check()
+
     # --- blueprints ---
     _register_blueprints(app)
 

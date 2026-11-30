@@ -7,6 +7,7 @@ Owned by ServiceContainer and accessed from blueprints via
 """
 
 import threading
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
@@ -122,3 +123,23 @@ class JobRegistry:
         # threading.Event replaces the bare bool _analysis_stop_requested
         self.analysis_stop: threading.Event = threading.Event()
         self.history_backfill_stop: threading.Event = threading.Event()
+        _registries.add(self)
+
+    def running(self) -> list:
+        """Names of the jobs whose status is 'running'."""
+        return [name for name, value in vars(self).items()
+                if isinstance(value, JobState) and value.get('status') == 'running']
+
+
+# Every live JobRegistry in this process (normally one, on the app container).
+_registries: "weakref.WeakSet[JobRegistry]" = weakref.WeakSet()
+
+
+def any_job_running() -> bool:
+    """True while a background job thread runs in this process.
+
+    gunicorn.conf.py's pre_request hook asks this before letting
+    max_requests recycle the worker: the fetch, sync and backfill jobs are
+    threads in the worker, and a recycle would kill them mid-run (#690).
+    """
+    return any(registry.running() for registry in list(_registries))

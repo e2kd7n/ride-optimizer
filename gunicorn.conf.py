@@ -23,11 +23,36 @@ loglevel = os.getenv('LOG_LEVEL', 'info').lower()
 # ~220MB copy of the app (refcount writes defeat copy-on-write) on top of the
 # worker's, inside the same container memory limit.
 preload_app = False
-# Worker recycling is OFF by default. With a single worker, a recycle kills
-# every in-process background job (analysis, backfill, fetch — they run as
-# threads in the worker and their state is in memory). Status polling burns
-# ~500 requests in well under an hour, so once a full analysis outgrew that
-# (8k activities) the nightly cron run was killed mid-way every night,
-# ending "with status 'idle'". Set GUNICORN_MAX_REQUESTS to re-enable.
-max_requests = int(os.getenv('GUNICORN_MAX_REQUESTS', '0'))
-max_requests_jitter = int(os.getenv('GUNICORN_MAX_REQUESTS_JITTER', '0'))
+# SIGTERM (podman stop/restart) waits this long for in-flight requests before
+# the worker is killed. Gunicorn's default of 30s was longer than podman's
+# stop timeout, so every restart ended in a SIGKILL (#690). Keep it under the
+# container's --stop-timeout (30s, scripts/compose-up.sh).
+graceful_timeout = int(os.getenv('GUNICORN_GRACEFUL_TIMEOUT', '20'))
+# Recycle the worker about once a day, so whatever it accumulates (Python
+# rarely returns freed heap to the OS) can't grow into the Pi's swap (#690).
+# ~3,200 requests a day, nearly all the container healthcheck. Safe now that
+# the full analysis runs in its own process (#657); the fetch, sync and
+# backfill jobs still run as threads in the worker, so pre_request below
+# holds the recycle off while one is running. GUNICORN_MAX_REQUESTS=0 turns
+# recycling off.
+max_requests = int(os.getenv('GUNICORN_MAX_REQUESTS', '3000'))
+max_requests_jitter = int(os.getenv('GUNICORN_MAX_REQUESTS_JITTER', '300'))
+
+
+def pre_request(worker, req):
+    """Defer a max_requests recycle while a background job thread runs.
+
+    Gunicorn counts the request (worker.nr) right after this hook and stops
+    the worker once the count reaches max_requests. Holding the count just
+    below the limit keeps the worker alive until the job finishes; the next
+    request after that recycles it.
+    """
+    worker.log.debug("%s %s", req.method, req.path)
+    if worker.nr < worker.max_requests - 1:
+        return
+    try:
+        from app.jobs.job_state import any_job_running
+        if any_job_running():
+            worker.nr = worker.max_requests - 2
+    except Exception:  # never fail a request over this
+        pass

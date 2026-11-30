@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # Pull the latest image from GHCR and redeploy if changed.
-# Runs unattended via systemd timer (daily at 01:30) and accepts manual invocation:
+# Runs unattended via systemd timer (daily at 00:45) and accepts manual invocation:
 #
 #   ./scripts/pi-auto-update.sh          # update only if a newer image exists
 #   ./scripts/pi-auto-update.sh --force  # pull and redeploy unconditionally
@@ -164,7 +164,7 @@ if ! podman unshare chown -R 1000:1000 logs data cache config 2>/dev/null; then
 fi
 
 start_spinner "Starting containers"
-podman-compose up -d &>/dev/null
+./scripts/compose-up.sh &>/dev/null
 stop_spinner ok
 
 wait_for "Waiting for app to become healthy" 180 5 \

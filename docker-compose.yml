@@ -56,9 +56,24 @@ services:
       retries: 3
       start_period: 180s
 
-    # 1536m, not 512m: with the full 8k-activity history a full analysis
-    # holds ~940MB (anon) through long-ride matching before the save spike;
-    # at 512m the worker was OOM-killed at the end, losing the whole ~19h run
-    # (2026-10-04). It's a ceiling, not a reservation — the app idles ~300MB.
+    # 1536m, not 512m: the container holds the web worker (~300-400MB) and,
+    # for ~10 min a night, the analysis process (#657), which peaks near
+    # 940MB (anon) through long-ride matching at 8k activities. At 512m the
+    # analysis was OOM-killed at the end, losing the whole run (2026-10-04).
+    # It's a ceiling, not a reservation.
+    #
+    # The swap cap matters more than this (#690): podman's default swap
+    # allowance is another 1.5G, which let a growing worker push ~850MB out
+    # to the Pi's 1GB swap on the SD card. scripts/compose-up.sh adds
+    # --memory-swap 1792m (at most 256MB of swap) and --stop-timeout 30,
+    # because podman-compose 1.5 ignores memswap_limit and only applies
+    # stop_grace_period on `down`. Start the container with that script,
+    # not bare `podman-compose up`.
     mem_limit: 1536m
     cpus: "1.5"
+    # Half the default CPU weight (#691): ride-optimizer gets the CPU when
+    # it's free and gives it up to mealplanner/couponclipper under
+    # contention. There's no I/O equivalent for a rootless container (the
+    # io controller isn't delegated); see ionice in the Dockerfile CMD.
+    cpu_shares: 512
+    stop_grace_period: 30s

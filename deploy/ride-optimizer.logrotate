@@ -1,0 +1,31 @@
+# Rotation policy for ride-optimizer's cron logs (#691).
+#
+# Installed to /etc/logrotate.d/ride-optimizer by
+# scripts/install-log-rotation.sh, which fills in @PROJECT_ROOT@ and
+# @LOG_USER@. The host's logrotate runs daily (logrotate.timer): weekly, or
+# sooner once a file passes 2MB, keeping 4 old copies.
+#
+# copytruncate: cron.log is appended by the host shell (`>> logs/cron.log`),
+# but the cron_*.log files are written by a logging.FileHandler inside the
+# container, and analysis_process.log by the analysis process's stdout.
+# Truncating in place keeps every writer on the managed file.
+#
+# su: logs/ is owned by the container's subuid, and its ACL mask makes it
+# look group-writable, so logrotate refuses to touch it without `su`. The
+# host user has rwx on it through that ACL; a numeric subuid isn't accepted
+# (no passwd entry).
+#
+# Not listed: ride_optimizer.log and security_audit.log, which the app
+# rotates itself (RotatingFileHandler, src/logging_config.py).
+
+@PROJECT_ROOT@/logs/cron.log @PROJECT_ROOT@/logs/cron_*.log @PROJECT_ROOT@/logs/analysis_process.log {
+    su @LOG_USER@ @LOG_USER@
+    weekly
+    rotate 4
+    maxsize 2M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

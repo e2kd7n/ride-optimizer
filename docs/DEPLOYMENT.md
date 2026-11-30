@@ -27,8 +27,9 @@ cd ride-optimizer
 cp .env.example .env
 nano .env
 
-# Pull and start
-podman-compose up -d
+# Pull and start (the wrapper adds the swap cap and stop timeout that
+# podman-compose can't express in docker-compose.yml, #690)
+./scripts/compose-up.sh
 
 # Check status (healthy after ~20s)
 podman-compose ps
@@ -47,7 +48,7 @@ APP_PORT=9000
 Then restart:
 
 ```bash
-podman-compose up -d
+./scripts/compose-up.sh
 ```
 
 The compose file uses `${APP_PORT:-8083}` throughout, so no file edits are needed.
@@ -58,10 +59,29 @@ Push to `main` on GitHub → Actions builds a new image → on next Pi restart (
 
 ```bash
 podman-compose pull
-podman-compose up -d
+./scripts/compose-up.sh
 ```
 
-The systemd timer (see below) pulls nightly at 01:30 and redeploys only if the image changed.
+The systemd timer (see below) pulls nightly at 00:45 and redeploys only if the image changed.
+
+## Sharing the Pi (#690, #691)
+
+The Pi 4 (1.8 GB RAM, swap on the SD card) also runs mealplanner, couponclipper and the front door, so ride-optimizer is set up to yield:
+
+- **Memory:** `mem_limit: 1536m` plus `--memory-swap 1792m` from `scripts/compose-up.sh` (at most 256 MB of swap). Without the swap cap podman allows another 1.5 GB, and a growing worker once filled the Pi's whole 1 GB swap. The full analysis runs in its own short-lived process (`app/jobs/analysis_process.py`, #657), and gunicorn recycles the worker about once a day (`max_requests`), waiting for any running fetch/sync job.
+- **CPU:** `cpu_shares: 512`, half the default weight.
+- **Disk I/O:** gunicorn runs under `ionice -c2 -n7` (Dockerfile `CMD`) and every cron job and the analysis process under `nice -n 10 ionice -c3`. A rootless container can't get an io cgroup weight (`--blkio-weight`): the user slice only delegates cpu, memory and pids.
+- **Schedule:** nothing runs 01:00–03:00 (the Pi's backups). The daily analysis is at 04:30.
+- **Restarts:** `--stop-timeout 30` above gunicorn's 20 s `graceful_timeout`, so `podman restart` no longer ends in SIGKILL.
+- **Logs:** host logrotate, installed once with `sudo ./scripts/install-log-rotation.sh`.
+- **Monitoring:** the 2-hourly health check records the worker's RSS + swap and the container's cgroup memory in `health_status.json`, and warns past 600 MB (`WORKER_MEMORY_BUDGET_MB`).
+
+Check the container settings with:
+
+```bash
+podman inspect ride-optimizer --format   '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.CpuShares}} {{.Config.StopTimeout}}'
+# 1610612736 1879048192 512 30
+```
 
 ## Auto-Update (systemd timer)
 
@@ -163,7 +183,7 @@ tar -czf ~/backups/ride-optimizer-$(date +%Y%m%d).tar.gz data/ cache/ config/ .e
 # Restore
 podman-compose down
 tar -xzf ~/backups/ride-optimizer-YYYYMMDD.tar.gz
-podman-compose up -d
+./scripts/compose-up.sh
 ```
 
 ## GHCR Package Visibility

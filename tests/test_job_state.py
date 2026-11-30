@@ -146,48 +146,42 @@ class TestJobEndpoints:
         assert resp.status_code == 400
         assert resp.get_json()['status'] == 'not_running'
 
-    def test_analyze_rejects_when_registry_says_running(self, job_client):
-        client, app = job_client
-        app.container.jobs.analysis.update(status='running')
+    def test_analyze_rejects_when_an_analysis_is_running(self, job_client, monkeypatch):
+        client, _ = job_client
+        monkeypatch.setattr('app.api.data_bp.analysis_process.spawn', lambda **kw: False)
         resp = client.post('/api/analyze', json={})
         assert resp.status_code == 409
         assert resp.get_json()['status'] == 'already_running'
 
-    def test_analyze_defaults_force_refresh_false(self, job_client, monkeypatch):
-        """A POST /api/analyze body that omits force_refresh must NOT take
-        the destructive full-reanalysis path by default. The frontend's
-        triggerAnalysis() never sends force_refresh at all, so a stale
-        True default meant every ordinary 'reanalyze' click unconditionally
-        deleted and rebuilt cache/route_groups_cache.json instead of using
-        the cheap incremental cache-hit path."""
+    def test_analyze_spawns_a_process_and_defaults_force_refresh_false(self, job_client, monkeypatch):
+        """The analysis runs in its own process (#657), not a worker thread.
+
+        A body that omits force_refresh must NOT take the destructive
+        full-reanalysis path: the frontend's triggerAnalysis() never sends
+        it, so a stale True default meant every ordinary 'reanalyze' click
+        deleted and rebuilt cache/route_groups_cache.json."""
         client, app = job_client
-        app.container._initialised = True  # skip real service init
-        mock_analysis_service = Mock()
-        mock_analysis_service.run_full_analysis.return_value = {
-            'status': 'success', 'activities_count': 0,
-        }
-        monkeypatch.setattr(app.container, 'analysis_service', mock_analysis_service)
-
-        class SyncThread:
-            def __init__(self, target=None, daemon=None):
-                self._target = target
-
-            def start(self):
-                self._target()
-
-        # Patch only the `threading` name as seen inside data_bp, not the
-        # shared stdlib module object — setting `threading.Thread` directly
-        # mutates the real module (modules are singletons) and breaks
-        # unrelated code (e.g. flask-limiter's cleanup Timer, whose
-        # __init__ resolves `Thread` via a module-global lookup at call
-        # time) for the duration of the test.
-        fake_threading = types.SimpleNamespace(Thread=SyncThread)
-        monkeypatch.setattr('app.api.data_bp.threading', fake_threading)
+        spawn = Mock(return_value=True)
+        monkeypatch.setattr('app.api.data_bp.analysis_process.spawn', spawn)
+        analysis_service = Mock()
+        monkeypatch.setattr(app.container, 'analysis_service', analysis_service)
 
         resp = client.post('/api/analyze', json={})
         assert resp.status_code == 200
-        _, kwargs = mock_analysis_service.run_full_analysis.call_args
+        assert resp.get_json()['status'] == 'started'
+        kwargs = spawn.call_args.kwargs
         assert kwargs['force_refresh'] is False
+        assert kwargs['fetch_new'] is False
+        analysis_service.run_full_analysis.assert_not_called()
+
+    def test_analyze_spawn_failure_is_a_503(self, job_client, monkeypatch):
+        client, _ = job_client
+
+        def boom(**kw):
+            raise OSError('fork failed')
+        monkeypatch.setattr('app.api.data_bp.analysis_process.spawn', boom)
+        assert client.post('/api/analyze', json={}).status_code == 503
+        assert client.get('/api/analyze/status').get_json()['status'] != 'running'
 
     def test_bad_input_after_claim_does_not_wedge_the_job(self, job_client, monkeypatch):
         """#664: `int('abc')` after try_start left fetch 'running' -> 409 forever."""
@@ -206,7 +200,6 @@ class TestJobEndpoints:
             raise RuntimeError('init failed')
         monkeypatch.setattr(app.container, 'initialise', boom)
         for path, status_path in (('/api/fetch', '/api/fetch/status'),
-                                  ('/api/analyze', '/api/analyze/status'),
                                   ('/api/stats/refresh-gear', '/api/stats/refresh-gear/status'),
                                   ('/api/stats/backfill-gear-ids', '/api/stats/backfill-gear-ids/status')):
             assert client.post(path, json={}).status_code == 500, path
@@ -222,60 +215,58 @@ class TestJobEndpoints:
         job.restore_if_running(previous)
         assert job.snapshot() == {'status': 'done', 'label': 'last run'}
 
-    @pytest.mark.parametrize('outcome,job_status', [
-        ({'status': 'error', 'message': 'boom', 'activities_count': 0}, 'error'),
-        ({'status': 'stopped', 'activities_count': 3}, 'stopped'),
-    ])
-    def test_failed_or_stopped_analysis_is_not_published(self, job_client, monkeypatch,
-                                                         outcome, job_status):
-        """#663: an error used to show as "Done — 0 activities", and both a
-        failed and a stopped run rebuilt Commute/Planner from partial data."""
+    @pytest.mark.parametrize('job_status', ['error', 'stopped'])
+    def test_failed_or_stopped_analysis_is_not_published(self, job_client, monkeypatch, job_status):
+        """#663: a failed or stopped run keeps the previous results; the
+        worker must not reload anything for it."""
+        from app.jobs import analysis_process
+        from src.json_storage import JSONStorage
         client, app = job_client
         app.container._initialised = True
-        mock_analysis_service = Mock()
-        mock_analysis_service.run_full_analysis.return_value = outcome
-        monkeypatch.setattr(app.container, 'analysis_service', mock_analysis_service)
         refresh = Mock()
         monkeypatch.setattr(app.container, 'refresh_services', refresh)
+        JSONStorage(analysis_process.DATA_DIR).write(analysis_process.STATE_FILE, {
+            'status': job_status, 'label': 'Analysis stopped — previous results kept',
+            'finished_at': '2026-11-29T04:40:00', 'result': {'status': job_status}})
 
-        class SyncThread:
-            def __init__(self, target=None, daemon=None):
-                self._target = target
-
-            def start(self):
-                self._target()
-
-        monkeypatch.setattr('app.api.data_bp.threading', types.SimpleNamespace(Thread=SyncThread))
-
-        assert client.post('/api/analyze', json={}).status_code == 200
         status = client.get('/api/analyze/status').get_json()
         assert status['status'] == job_status
         assert 'previous results kept' in status['label']
         refresh.assert_not_called()
 
-    def test_analyze_honors_explicit_force_refresh_true(self, job_client, monkeypatch):
+    def test_done_analysis_reports_running_until_the_worker_has_reloaded(self, job_client, monkeypatch):
+        from app.jobs import analysis_process
+        from src.json_storage import JSONStorage
         client, app = job_client
         app.container._initialised = True
-        mock_analysis_service = Mock()
-        mock_analysis_service.run_full_analysis.return_value = {
-            'status': 'success', 'activities_count': 0,
-        }
-        monkeypatch.setattr(app.container, 'analysis_service', mock_analysis_service)
+        release, reloaded = threading.Event(), threading.Event()
 
-        class SyncThread:
-            def __init__(self, target=None, daemon=None):
-                self._target = target
+        def slow_refresh(*names):
+            release.wait(5)  # still loading when the first poll arrives
+            reloaded.set()
+        monkeypatch.setattr(app.container, 'refresh_services', slow_refresh)
+        JSONStorage(analysis_process.DATA_DIR).write(analysis_process.STATE_FILE, {
+            'status': 'done', 'label': 'Done — 5 activities',
+            'finished_at': '2026-11-29T04:40:00', 'result': {'status': 'success'}})
 
-            def start(self):
-                self._target()
+        first = client.get('/api/analyze/status').get_json()
+        assert first['status'] == 'running'
+        assert first['phase'] == 'reloading'
+        release.set()
+        assert reloaded.wait(5)
+        for _ in range(50):  # the reload thread marks itself done right after
+            if client.get('/api/analyze/status').get_json()['status'] == 'done':
+                break
+            threading.Event().wait(0.05)
+        assert client.get('/api/analyze/status').get_json()['status'] == 'done'
 
-        fake_threading = types.SimpleNamespace(Thread=SyncThread)
-        monkeypatch.setattr('app.api.data_bp.threading', fake_threading)
-
+    def test_analyze_honors_explicit_force_refresh_true(self, job_client, monkeypatch):
+        client, _ = job_client
+        spawn = Mock(return_value=True)
+        monkeypatch.setattr('app.api.data_bp.analysis_process.spawn', spawn)
         resp = client.post('/api/analyze', json={'force_refresh': True})
         assert resp.status_code == 200
-        _, kwargs = mock_analysis_service.run_full_analysis.call_args
-        assert kwargs['force_refresh'] is True
+        assert spawn.call_args.kwargs['force_refresh'] is True
 
     def test_fetch_rejects_when_registry_says_running(self, job_client):
         client, app = job_client
@@ -440,14 +431,19 @@ class TestJobEndpoints:
         assert status['status'] == 'error'
         assert 'Strava unavailable' in status['label']
 
-    def test_stop_sets_event_and_updates_label(self, job_client):
-        client, app = job_client
-        jobs = app.container.jobs
-        jobs.analysis.update(status='running')
-        resp = client.post('/api/analyze/stop')
-        assert resp.status_code == 200
-        assert jobs.analysis_stop.is_set()
-        assert jobs.analysis.get('label') == 'Stopping…'
+    def test_stop_flags_the_running_analysis_process(self, job_client):
+        from pathlib import Path
+        from app.jobs import analysis_process
+        client, _ = job_client
+        lock = analysis_process.AnalysisLock()
+        assert lock.acquire()  # stands in for a running analysis process
+        try:
+            resp = client.post('/api/analyze/stop')
+            assert resp.status_code == 200
+            assert resp.get_json()['status'] == 'stopping'
+            assert (Path(analysis_process.DATA_DIR) / analysis_process.STOP_NAME).exists()
+        finally:
+            lock.release()
 
     def test_status_reflects_registry_updates(self, job_client):
         client, app = job_client
@@ -455,3 +451,18 @@ class TestJobEndpoints:
         data = client.get('/api/fetch/status').get_json()
         assert data['status'] == 'running'
         assert data['fetched'] == 42
+
+
+@pytest.mark.unit
+class TestAnyJobRunning:
+    """gunicorn's pre_request hook defers a worker recycle on this (#690)."""
+
+    def test_reports_running_jobs(self):
+        from app.jobs.job_state import any_job_running
+        registry = JobRegistry()
+        assert registry.running() == []
+        registry.fetch.update(status='running')
+        assert registry.running() == ['fetch']
+        assert any_job_running() is True
+        registry.fetch.update(status='done')
+        assert registry.running() == []

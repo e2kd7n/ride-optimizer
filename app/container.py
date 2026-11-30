@@ -65,6 +65,10 @@ class ServiceContainer:
 
         # --- job state ---
         self.jobs: JobRegistry = JobRegistry()
+        # The full analysis runs in its own process (#657); this reloads
+        # its results into the services above when a run finishes.
+        from app.jobs.analysis_process import ResultsReloader
+        self.analysis_results: ResultsReloader = ResultsReloader(self)
 
         self._initialised: bool = False
         # initialise() takes ~15s on the Pi with full history. Without this,

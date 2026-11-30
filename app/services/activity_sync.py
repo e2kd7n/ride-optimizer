@@ -20,6 +20,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
+from app.jobs import analysis_process
 from src.secure_logger import SecureLogger
 
 logger = SecureLogger(__name__)
@@ -147,18 +148,13 @@ def run_sync(container, start: date, end: date, *, limit: int = 1000,
 
     if analyse and result['new'] > 0:
         say(f"{result['new']:,} new activities — updating analysis…")
-        analysis = container.analysis_service
-        outcome = analysis.run_full_analysis(force_refresh=False, skip_strava_fetch=True)
+        # In its own process (#657). On success it also reloads the results
+        # into this worker's services and soft-invalidates the tile index.
+        outcome = analysis_process.run_and_wait(container)
         if isinstance(outcome, dict) and outcome.get('status') == 'error':
             result['analysis_error'] = str(outcome.get('message', 'analysis failed'))[:300]
         else:
             result['analysed'] = True
-            # Only Commute/Planner derive state from the route groups (#461).
-            container.refresh_services('commute', 'planner')
-        if container.exploration_service is not None:
-            # Soft invalidation: keeps the on-disk tile index (#571); the
-            # index adds the new activities incrementally on the next load.
-            container.exploration_service.invalidate_caches()
 
     result['finished_at'] = datetime.now(timezone.utc).isoformat()
     _record(container, result)
