@@ -119,6 +119,11 @@ class CleanupService:
             logger.info("Resuming Data Cleanup runner after restart")
             self.start_run(resume=True)
 
+    def is_busy(self) -> bool:
+        """True while the batch runner or a refresh thread is alive."""
+        return any(t is not None and t.is_alive()
+                   for t in (self._run_thread, self._refresh_thread))
+
     def _garmin(self):
         return self._garmin_factory()
 

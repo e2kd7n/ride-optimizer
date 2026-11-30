@@ -133,6 +133,15 @@ class JobRegistry:
 
 # Every live JobRegistry in this process (normally one, on the app container).
 _registries: "weakref.WeakSet[JobRegistry]" = weakref.WeakSet()
+# Other background work that keeps its own thread state (e.g. the Data
+# Cleanup runner, #628): callables returning True while busy.
+_busy_checks: list = []
+
+
+def register_busy_check(check) -> None:
+    """Have any_job_running() also consult *check* (a no-arg callable)."""
+    if check not in _busy_checks:
+        _busy_checks.append(check)
 
 
 def any_job_running() -> bool:
@@ -142,4 +151,12 @@ def any_job_running() -> bool:
     max_requests recycle the worker: the fetch, sync and backfill jobs are
     threads in the worker, and a recycle would kill them mid-run (#690).
     """
-    return any(registry.running() for registry in list(_registries))
+    if any(registry.running() for registry in list(_registries)):
+        return True
+    for check in list(_busy_checks):
+        try:
+            if check():
+                return True
+        except Exception:
+            continue
+    return False

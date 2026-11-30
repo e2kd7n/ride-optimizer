@@ -434,3 +434,55 @@ class TestHealthMemoryCheck:
         assert line == ('disk 41.5% used, last analysis 3.2h ago, '
                         'worker 380 MB RSS + 12 MB swap, container swap 15 MB')
         assert '\n' not in line
+
+
+@pytest.mark.unit
+class TestCleanupIntegration:
+    """#628's Data Cleanup runs alongside #657/#690."""
+
+    def test_regroup_after_cleanup_spawns_the_analysis_process(self, monkeypatch):
+        from app.container import ServiceContainer
+        seen = {}
+
+        def fake_spawn(**kwargs):
+            seen.update(kwargs)
+            return True
+        monkeypatch.setattr(ap, 'spawn', fake_spawn)
+        container = ServiceContainer()
+        container.analysis_service = Mock()
+
+        assert container.start_background_regroup('data cleanup') is True
+        assert seen == {'source': 'regroup: data cleanup'}
+        container.analysis_service.run_full_analysis.assert_not_called()
+
+    def test_regroup_reports_busy_and_spawn_failure(self, monkeypatch):
+        from app.container import ServiceContainer
+        container = ServiceContainer()
+        monkeypatch.setattr(ap, 'spawn', lambda **kw: False)
+        assert container.start_background_regroup() is False
+        monkeypatch.setattr(ap, 'spawn', Mock(side_effect=OSError('no fork')))
+        assert container.start_background_regroup() is False
+
+    def test_busy_checks_hold_off_the_recycle(self, monkeypatch):
+        from app.jobs import job_state
+        monkeypatch.setattr(job_state, '_busy_checks', [])
+        busy = {'value': True}
+        job_state.register_busy_check(lambda: busy['value'])
+        job_state.register_busy_check(Mock(side_effect=RuntimeError('broken check')))
+        assert job_state.any_job_running() is True
+        busy['value'] = False
+        assert job_state.any_job_running() is False
+
+    def test_cleanup_service_is_busy_while_its_thread_runs(self):
+        from app.services.cleanup_service import CleanupService
+        service = CleanupService(lambda: None)
+        assert service.is_busy() is False
+        release = threading.Event()
+        service._run_thread = threading.Thread(target=release.wait, daemon=True)
+        service._run_thread.start()
+        try:
+            assert service.is_busy() is True
+        finally:
+            release.set()
+            service._run_thread.join(5)
+        assert service.is_busy() is False
