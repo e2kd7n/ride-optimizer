@@ -23,13 +23,9 @@ if command -v podman >/dev/null 2>&1 && ! podman container exists "$CONTAINER_NA
     echo ""
 fi
 
-# Make cron scripts executable
-echo "Making cron scripts executable..."
-chmod +x "$PROJECT_ROOT/cron/daily_analysis.py"
-chmod +x "$PROJECT_ROOT/cron/weather_refresh.py"
-chmod +x "$PROJECT_ROOT/cron/cache_cleanup.py"
-chmod +x "$PROJECT_ROOT/cron/system_health.py"
-chmod +x "$PROJECT_ROOT/cron/log_triage.py"
+# No chmod +x here: every entry runs `python cron/<script>.py`, and flipping
+# the mode of these tracked files left the Pi checkout dirty, which blocks
+# pi-auto-update.sh's fast-forward.
 
 # Create crontab file from template
 echo "Creating crontab configuration..."
