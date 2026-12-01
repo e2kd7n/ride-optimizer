@@ -13,7 +13,8 @@ scripts/log-triage.sh consumes this output, dedupes against existing
 `gh issue create` for genuinely new/recurring clusters only — see #550.
 Additive to cron/system_health.py's existing checks, not a replacement.
 
-Run via cron (weekly, before rotate-logs.sh, so it sees the full week):
+Run via cron (weekly, Sunday 3:30 AM). It reads the logs since their last
+rotation (host logrotate, weekly or at 2MB: deploy/ride-optimizer.logrotate):
     podman exec CONTAINER python cron/log_triage.py
 """
 

@@ -19,6 +19,14 @@ def _no_background_water_downloads(monkeypatch):
     monkeypatch.setattr(CoverageTracker, "BACKGROUND_WATER_FETCH", False)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_analysis_process_dir(monkeypatch, tmp_path):
+    """Keep the analysis process's lock, stop flag and state file (#657) in
+    a per-test tmp dir, never the checkout's real data/."""
+    from app.jobs import analysis_process
+    monkeypatch.setattr(analysis_process, "DATA_DIR", str(tmp_path / "analysis_data"))
+
+
 @pytest.fixture
 def mock_config():
     """Mock Config with test data."""

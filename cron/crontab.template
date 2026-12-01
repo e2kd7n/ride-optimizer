@@ -8,30 +8,33 @@
 # the scripts on bare host Python caused near-constant PermissionError
 # failures on every job (#543). `podman exec` runs as the container's
 # default user (rideopt), which already owns those files.
+#
+# Sharing the Pi (#691): every job runs under `nice -n 10 ionice -c3`, so it
+# gets CPU and the SD card only when the interactive apps don't want them.
+# Nothing runs between 01:00 and 03:00, when backup-all.sh (01:00 daily) and
+# the mealplanner/couponclipper backups (02:00 Sundays) run.
+#
+# Log rotation is the host's logrotate (config/ride-optimizer.logrotate,
+# installed by scripts/install-log-rotation.sh), not a cron entry.
 
-# Daily analysis at 2 AM
-0 2 * * * cd PROJECT_PATH && podman exec CONTAINER_NAME python cron/daily_analysis.py >> logs/cron.log 2>&1
+# Daily analysis at 4:30 AM: after the 03:00-04:15 maintenance jobs, ~10 min
+# of CPU and I/O. Runs the analysis in its own process (#657).
+30 4 * * * cd PROJECT_PATH && podman exec CONTAINER_NAME nice -n 10 ionice -t -c3 python cron/daily_analysis.py >> logs/cron.log 2>&1
 
-# Weather refresh every 6 hours
-0 */6 * * * cd PROJECT_PATH && podman exec CONTAINER_NAME python cron/weather_refresh.py >> logs/cron.log 2>&1
+# Weather refresh every 6 hours (00:15, 06:15, 12:15, 18:15)
+15 */6 * * * cd PROJECT_PATH && podman exec CONTAINER_NAME nice -n 10 ionice -t -c3 python cron/weather_refresh.py >> logs/cron.log 2>&1
 
-# Cache cleanup daily at 3 AM
-0 3 * * * cd PROJECT_PATH && podman exec CONTAINER_NAME python cron/cache_cleanup.py >> logs/cron.log 2>&1
+# Cache cleanup daily at 3:20 AM
+20 3 * * * cd PROJECT_PATH && podman exec CONTAINER_NAME nice -n 10 ionice -t -c3 python cron/cache_cleanup.py >> logs/cron.log 2>&1
 
-# System health check every other hour
-0 */2 * * * cd PROJECT_PATH && podman exec CONTAINER_NAME python cron/system_health.py >> logs/cron.log 2>&1
+# System health check every other hour, skipping 02:00 (backups)
+0 0,4-22/2 * * * cd PROJECT_PATH && podman exec CONTAINER_NAME nice -n 10 ionice -t -c3 python cron/system_health.py >> logs/cron.log 2>&1
 
-# Error-log triage weekly on Sunday at 3:30 AM — before rotation below wipes
-# the logs it reads. Files (deduped, capped) GitHub issues for recurring
-# ERROR/WARNING clusters in logs/cron*.log; runs inside the container so it
-# can reuse src/pii_sanitizer for redaction. See scripts/log-triage.sh.
-30 3 * * 0 cd PROJECT_PATH && ./scripts/log-triage.sh >> logs/cron_log_triage.log 2>&1
-
-# Log rotation weekly on Sunday at 4 AM. Rotates unconditionally regardless
-# of mtime — the old `find -mtime +7` trigger never fired because these
-# files are appended to as often as every 2 hours, so mtime never aged past
-# 7 days (#545 / #553). See scripts/rotate-logs.sh.
-0 4 * * 0 cd PROJECT_PATH && ./scripts/rotate-logs.sh
+# Error-log triage weekly on Sunday at 3:30 AM. Files (deduped, capped)
+# GitHub issues for recurring ERROR/WARNING clusters in logs/cron*.log; runs
+# inside the container so it can reuse src/pii_sanitizer for redaction. See
+# scripts/log-triage.sh.
+30 3 * * 0 cd PROJECT_PATH && nice -n 10 ./scripts/log-triage.sh >> logs/cron_log_triage.log 2>&1
 
 # Weekly maintenance (docs/issue hygiene, backups, worktree pruning) — Sunday at 5 AM.
 # Runs as host bash directly, not podman exec: it needs git/gh/jq against the
@@ -39,4 +42,4 @@
 # AUTO_COMMIT_MAINTENANCE=true is what makes this unattended run auto-commit
 # and push ISSUE_PRIORITIES.md/the maintenance log — see
 # docs/releases/maintenance/WEEKLY_MAINTENANCE.md. Requires GH_TOKEN in .env.
-0 5 * * 0 cd PROJECT_PATH && AUTO_COMMIT_MAINTENANCE=true ./scripts/weekly-maintenance.sh >> logs/cron_weekly_maintenance.log 2>&1
+0 5 * * 0 cd PROJECT_PATH && AUTO_COMMIT_MAINTENANCE=true nice -n 10 ionice -t -c3 ./scripts/weekly-maintenance.sh >> logs/cron_weekly_maintenance.log 2>&1

@@ -53,6 +53,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /opt/venv /opt/venv
 # Fail the build, not the Pi, if the copied venv can't load its compiled deps.
 RUN python -c "import flask, gunicorn, numpy, scipy, pandas, sklearn, cryptography, garth, anthropic"
+# nice/ionice: CMD below and the cron jobs (#691).
+RUN command -v nice && command -v ionice
 
 WORKDIR /app
 
@@ -76,4 +78,10 @@ EXPOSE ${APP_PORT}
 HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
     CMD curl -f http://localhost:${APP_PORT}/api/status || exit 1
 
-CMD ["gunicorn", "--config", "gunicorn.conf.py", "wsgi:app"]
+# Lowest best-effort I/O priority, so the Pi's interactive apps get the SD
+# card first (#691). The rootless container can't get an io cgroup weight:
+# the user slice only delegates cpu/memory/pids. -t: start gunicorn even
+# if setting the priority fails. ionice execs gunicorn, so
+# gunicorn is still PID 1 and gets podman's SIGTERM. The analysis process
+# drops itself to the idle class (app/jobs/analysis_process.py).
+CMD ["ionice", "-t", "-c2", "-n7", "gunicorn", "--config", "gunicorn.conf.py", "wsgi:app"]

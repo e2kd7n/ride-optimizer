@@ -51,6 +51,14 @@ def _count_from_fake_cache(monkeypatch):
     return holder
 
 
+@pytest.fixture(autouse=True)
+def run_and_wait(monkeypatch):
+    """The incremental analysis runs in its own process (#657); stub it."""
+    stub = Mock(return_value={'status': 'success'})
+    monkeypatch.setattr(activity_sync.analysis_process, 'run_and_wait', stub)
+    return stub
+
+
 def _use(holder, container):
     holder['cache'] = container.cache
     return container
@@ -70,7 +78,7 @@ class TestConnectedSources:
 
 @pytest.mark.unit
 class TestRunSync:
-    def test_garmin_only_merges_new_rides_and_analyses(self, tmp_path, _count_from_fake_cache):
+    def test_garmin_only_merges_new_rides_and_analyses(self, tmp_path, _count_from_fake_cache, run_and_wait):
         c = _use(_count_from_fake_cache, _container(tmp_path, strava=False, cache=FakeCache({1})))
         c.garmin.fetch_activities.return_value = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
 
@@ -83,10 +91,28 @@ class TestRunSync:
         assert result['status'] == 'done'
         assert result['new'] == 1
         assert result['sources']['garmin'] == {'status': 'ok', 'new': 1, 'fetched': 0, 'error': None}
-        c.analysis_service.run_full_analysis.assert_called_once_with(force_refresh=False, skip_strava_fetch=True)
-        c.refresh_services.assert_called_once_with('commute', 'planner')
-        c.exploration_service.invalidate_caches.assert_called_once()
+        # Not in this worker: in the analysis process, which also reloads
+        # the results and the tile index here.
+        run_and_wait.assert_called_once_with(c)
+        c.analysis_service.run_full_analysis.assert_not_called()
         assert result['analysed'] is True
+
+    def test_failed_analysis_is_reported(self, tmp_path, _count_from_fake_cache, run_and_wait):
+        c = _use(_count_from_fake_cache, _container(tmp_path, strava=False, cache=FakeCache({1})))
+        c.garmin.fetch_activities.return_value = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
+        run_and_wait.return_value = {'status': 'error', 'message': 'another analysis is already running'}
+
+        result = activity_sync.run_sync(c, date(2026, 9, 1), date(2026, 9, 30))
+
+        assert result['analysed'] is False
+        assert 'already running' in result['analysis_error']
+
+    def test_analyse_false_skips_analysis(self, tmp_path, _count_from_fake_cache, run_and_wait):
+        c = _use(_count_from_fake_cache, _container(tmp_path, strava=False, cache=FakeCache({1})))
+        c.garmin.fetch_activities.return_value = [SimpleNamespace(id=2)]
+        result = activity_sync.run_sync(c, date(2026, 9, 1), date(2026, 9, 30), analyse=False)
+        assert result['new'] == 1
+        run_and_wait.assert_not_called()
 
     def test_strava_failure_does_not_stop_garmin(self, tmp_path, _count_from_fake_cache):
         c = _use(_count_from_fake_cache, _container(tmp_path))
@@ -114,14 +140,14 @@ class TestRunSync:
         c.garmin.fetch_activities.side_effect = RuntimeError('down too')
         result = activity_sync.run_sync(c, date(2026, 9, 1), date(2026, 9, 2))
         assert result['status'] == 'error'
-        c.analysis_service.run_full_analysis.assert_not_called()
+        activity_sync.analysis_process.run_and_wait.assert_not_called()
 
     def test_nothing_new_skips_analysis(self, tmp_path, _count_from_fake_cache):
         c = _use(_count_from_fake_cache, _container(tmp_path, strava=False, cache=FakeCache({1})))
         c.garmin.fetch_activities.return_value = [SimpleNamespace(id=1)]
         result = activity_sync.run_sync(c, date(2026, 9, 1), date(2026, 9, 2))
         assert result['new'] == 0
-        c.analysis_service.run_full_analysis.assert_not_called()
+        activity_sync.analysis_process.run_and_wait.assert_not_called()
 
     def test_no_sources(self, tmp_path, _count_from_fake_cache):
         c = _use(_count_from_fake_cache, _container(tmp_path, strava=False, garmin=False))
@@ -188,7 +214,7 @@ class TestSyncEndpoint:
 
             def start(self):
                 self.target()
-        monkeypatch.setattr('app.api.data_bp.threading.Thread', SyncThread)
+        monkeypatch.setattr('app.api.data_bp.threading', SimpleNamespace(Thread=SyncThread))
 
         resp = client.post('/api/sync', json={'after_date': '2026-09-01', 'before_date': '2026-09-30'})
         assert resp.status_code == 200
@@ -197,3 +223,31 @@ class TestSyncEndpoint:
         status = client.get('/api/sync/status').get_json()
         assert status['status'] == 'done'
         assert '2 new from Garmin' in status['label']
+
+    @pytest.mark.parametrize('body, expected', [({}, True), ({'analyse': False}, False)])
+    def test_analyse_flag_reaches_run_sync(self, client, monkeypatch, body, expected):
+        """The nightly job sends analyse=false: it runs the full analysis itself (#657)."""
+        from launch import app
+        monkeypatch.setattr(app.container, '_initialised', True)
+        monkeypatch.setattr(activity_sync, 'connected_sources', lambda c: ['garmin'])
+        seen = {}
+
+        def fake_run(container, start, end, **kw):
+            seen['analyse'] = kw['analyse']
+            return {'status': 'done', 'new': 0, 'total': 10, 'analysed': False,
+                    'sources': {'garmin': {'status': 'ok', 'new': 0, 'fetched': 0, 'error': None}}}
+        monkeypatch.setattr(activity_sync, 'run_sync', fake_run)
+
+        class SyncThread:
+            def __init__(self, target=None, daemon=None):
+                self.target = target
+
+            def start(self):
+                self.target()
+        # Only data_bp's `threading` name: patching threading.Thread itself
+        # breaks flask-limiter's own timer thread.
+        monkeypatch.setattr('app.api.data_bp.threading', SimpleNamespace(Thread=SyncThread))
+
+        resp = client.post('/api/sync', json={'after_date': '2026-09-01', **body})
+        assert resp.status_code == 200
+        assert seen == {'analyse': expected}

@@ -19,8 +19,8 @@
 #   --dry-run   run the full pipeline (including the real `gh issue list`
 #               dedup fetch) but log "would create" instead of filing
 #
-# Installed weekly via cron/crontab.template, timed to run before
-# scripts/rotate-logs.sh rotates the logs this reads.
+# Installed weekly via cron/crontab.template. It reads the logs since their
+# last rotation (host logrotate: deploy/ride-optimizer.logrotate).
 
 set -uo pipefail
 

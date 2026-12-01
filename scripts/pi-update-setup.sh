@@ -34,10 +34,12 @@ EOF
 
 sudo tee /etc/systemd/system/${SERVICE}.timer > /dev/null << 'EOF'
 [Unit]
-Description=Ride Optimizer — Daily auto-update at 01:30
+Description=Ride Optimizer — Daily auto-update at 00:45
 
 [Timer]
-OnCalendar=*-*-* 01:30:00
+# 00:45, before backup-all.sh at 01:00: no ride-optimizer job runs
+# 01:00-03:00, when the Pi's backups do (#691).
+OnCalendar=*-*-* 00:45:00
 Persistent=true
 
 [Install]

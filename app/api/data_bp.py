@@ -21,6 +21,7 @@ from typing import Dict
 from flask import Blueprint, current_app, jsonify, request
 
 from app.extensions import limiter
+from app.jobs import analysis_process
 from app.jobs.job_state import claim_job, job_started
 from src.secure_logger import SecureLogger
 from src.sport_types import ACTIVITY_CLASSES, activity_class
@@ -97,101 +98,44 @@ def _parse_date_range(data: dict):
 @bp.route('/analyze', methods=['POST'])
 @limiter.limit("10 per minute")
 def trigger_analysis():
-    jobs = current_app.container.jobs
-    if not claim_job(jobs.analysis, {
-        'status': 'running',
-        'phase': 'starting',
-        'fetched': 0,
-        'preview_ready': False,
-        'preview_count': 0,
-        'label': 'Starting…',
-        'started_at': datetime.now().isoformat(),
-        'result': None,
-        'routes_done': 0,
-        'routes_total': 0,
-        'eta_secs': None,
-    }):
-        return jsonify({'status': 'already_running', 'message': 'Analysis is already in progress'}), 409
+    """Start a full analysis in its own process (#657) and return at once.
 
-    container = current_app.container
-    container.initialise()
-
-    analysis_service = container.analysis_service
-    if analysis_service is None:
-        jobs.analysis.reset({'status': 'idle', 'started_at': None, 'result': None})
-        return jsonify({'status': 'error', 'message': 'Analysis is currently unavailable'}), 503
-
+    The process survives a worker restart and its memory peak goes away
+    when it exits. Poll /api/analyze/status; the worker reloads the results
+    when the run is done.
+    """
     data = request.get_json(silent=True) or {}
     fetch_new = bool(data.get('fetch_new', False))
     force_refresh = bool(data.get('force_refresh', False))
-
     after_date, before_date = _parse_date_range(data) if fetch_new else (None, None)
 
-    jobs.analysis_stop.clear()
-
-    def _run():
-        try:
-            result = analysis_service.run_full_analysis(
-                force_refresh=force_refresh,
-                skip_strava_fetch=not fetch_new,
-                after=after_date,
-                before=before_date,
-                on_progress=jobs.analysis.update,
-                stop_check=jobs.analysis_stop.is_set,
-            )
-            outcome = result.get('status') if isinstance(result, dict) else 'error'
-            if jobs.analysis_stop.is_set() or outcome == 'stopped':
-                # #663: the previous results are still in place; nothing to
-                # republish.
-                jobs.analysis.update(status='stopped', phase='stopped', result=result,
-                                     label='Analysis stopped — previous results kept')
-                return
-            if outcome == 'error':
-                message = (result or {}).get('message') or 'Analysis failed'
-                jobs.analysis.update(status='error', phase='error', result=result,
-                                     label=f'Error: {message} — previous results kept')
-                return
-            jobs.analysis.update(status='done', phase='done', result=result,
-                                 label=f"Done — {result.get('activities_count', 0):,} activities")
-            # analysis_service itself already reflects the fresh results (same
-            # instance, mutated in place by run_full_analysis) — only the
-            # services that derive their state from it need rebuilding (#461).
-            container.refresh_services('commute', 'planner')
-            # Coverage tiles are cached off activities.json — this call is
-            # what lets the tile index notice newly-fetched rides.
-            # invalidate_caches() only clears in-memory state (the
-            # activities cache and tile index), so the next Explore-page
-            # read reloads from disk and diffs in the new activities
-            # (#571) instead of forcing a full on-disk rebuild; without
-            # this call the in-memory activities cache would keep serving
-            # the pre-fetch activity list for the life of the process.
-            if container.exploration_service is not None:
-                container.exploration_service.invalidate_caches()
-        except Exception as e:
-            logger.error(f"Background analysis failed: {e}", exc_info=True)
-            jobs.analysis.update(status='error', phase='error',
-                                 result={'status': 'error', 'message': str(e)},
-                                 label=f'Error: {e}')
-        finally:
-            jobs.analysis_stop.clear()
-
-    threading.Thread(target=_run, daemon=True).start()
-    job_started()
+    try:
+        started = analysis_process.spawn(force_refresh=force_refresh, fetch_new=fetch_new,
+                                         after=after_date, before=before_date, source='web')
+    except Exception as e:
+        logger.error(f"Could not start the analysis process: {e}", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'Analysis is currently unavailable'}), 503
+    if not started:
+        return jsonify({'status': 'already_running', 'message': 'Analysis is already in progress'}), 409
     return jsonify({'status': 'started', 'fetch_new': fetch_new})
 
 
 @bp.route('/analyze/status')
 def get_analyze_status():
-    return jsonify(current_app.container.jobs.analysis.snapshot())
+    state = analysis_process.read_state()
+    if (state.get('status') == 'done'
+            and not current_app.container.analysis_results.is_current(state)):
+        # Finished, but this worker is still loading the new results; keep
+        # the page waiting so it doesn't re-render the old ones.
+        state = {**state, 'status': 'running', 'phase': 'reloading',
+                 'label': 'Loading the new results…'}
+    return jsonify(state)
 
 
 @bp.route('/analyze/stop', methods=['POST'])
 def stop_analysis():
-    jobs = current_app.container.jobs
-    if jobs.analysis.get('status') != 'running':
+    if not analysis_process.request_stop():
         return jsonify({'status': 'not_running'}), 400
-    jobs.analysis_stop.set()
-    jobs.analysis.update(label='Stopping…')
     return jsonify({'status': 'stopping'})
 
 
@@ -268,12 +212,8 @@ def trigger_fetch():
                     total_in_cache=total,
                 )
                 logger.info(f"Fetch added {new_count} new activities, triggering incremental analysis")
-                outcome = analysis_service.run_full_analysis(
-                    force_refresh=False,
-                    skip_strava_fetch=True,
-                )
-                if container.exploration_service is not None:
-                    container.exploration_service.invalidate_caches()
+                # In its own process (#657); also reloads the results here.
+                outcome = analysis_process.run_and_wait(container)
                 if isinstance(outcome, dict) and outcome.get('status') == 'error':
                     # #663: the new rides are cached, but the analysis failed;
                     # previous results stay published.
@@ -284,11 +224,6 @@ def trigger_fetch():
                         total_in_cache=total,
                     )
                     return
-                # Only CommuteService/PlannerService derive their state from
-                # analysis_service's route groups / long rides — no need to
-                # tear down WeatherService/TrainerRoadService/RouteLibraryService
-                # or reconstruct AnalysisService itself (#461).
-                container.refresh_services('commute', 'planner')
                 jobs.fetch.update(
                     status='done',
                     label=f'Done — {total:,} activities, {new_count:,} new (analysis updated)',
@@ -348,6 +283,8 @@ def trigger_sync():
         limit = int(data.get('limit', 1000))
     except (TypeError, ValueError) as e:
         return jsonify({'status': 'error', 'message': str(e)}), 400
+    # The nightly job sends false: it runs a full analysis straight after.
+    analyse = bool(data.get('analyse', True))
     if start > end:
         return jsonify({'status': 'error', 'message': 'after_date must be on or before before_date'}), 400
     if (end - start).days > 366:
@@ -379,7 +316,7 @@ def trigger_sync():
     def _run():
         try:
             result = activity_sync.run_sync(
-                container, start, end, limit=limit, sources=sources,
+                container, start, end, limit=limit, sources=sources, analyse=analyse,
                 on_progress=lambda msg: jobs.fetch.update(label=msg),
             )
             names = ', '.join(activity_sync.SOURCE_LABELS.get(s, s) for s in sources)
@@ -473,9 +410,7 @@ def trigger_history_backfill():
                     new_total=new_total,
                     pages=result['pages'],
                 )
-                outcome = analysis_service.run_full_analysis(force_refresh=False, skip_strava_fetch=True)
-                if container.exploration_service is not None:
-                    container.exploration_service.invalidate_caches()
+                outcome = analysis_process.run_and_wait(container)
                 if isinstance(outcome, dict) and outcome.get('status') == 'error':
                     jobs.history_backfill.update(
                         status='error',
@@ -483,10 +418,6 @@ def trigger_history_backfill():
                                f"{outcome.get('message', 'unknown error')}"),
                     )
                     return
-                # Same reasoning as trigger_fetch above — only Commute/Planner
-                # derive state from analysis_service's route groups / long
-                # rides (#461).
-                container.refresh_services('commute', 'planner')
                 jobs.history_backfill.update(
                     status='done',
                     label=f'Done — {new_total:,} new activities backfilled (analysis updated)',

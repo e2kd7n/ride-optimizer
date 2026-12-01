@@ -54,283 +54,110 @@ def _http_response(status_code=200, json_data=None):
     return resp
 
 
+def _done_state(result=None, status='done', label='Done'):
+    return {'status': status, 'label': label,
+            'result': result if result is not None else
+            {'status': 'success', 'activities_count': 100,
+             'route_groups_count': 10, 'long_rides_count': 5, 'errors': []}}
+
+
 class TestDailyAnalysisJob:
-    """Tests for daily_analysis.py cron job (thin HTTP client)."""
+    """Tests for daily_analysis.py: sync over HTTP, then the analysis in-process (#657)."""
 
     @pytest.fixture(autouse=True)
     def _no_nightly_sync(self):
-        # The multi-source sync step (#620) has its own tests below; these
-        # cover the analysis trigger/poll loop.
-        with patch('cron.daily_analysis._nightly_sync', return_value={'status': 'disabled'}):
+        # The multi-source sync step (#620) has its own tests below.
+        with patch('cron.daily_analysis._nightly_sync', return_value={'status': 'disabled'}), \
+                patch('cron.daily_analysis._nudge_app') as nudge:
+            self.nudge = nudge
             yield
 
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
+    @patch('cron.daily_analysis.analysis_process.run_analysis')
     @patch('cron.daily_analysis.JSONStorage')
     @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_success(self, mock_config, mock_storage_class,
-                                    mock_session_class, mock_sleep):
-        """Job triggers /api/analyze, polls to done, records history."""
+    def test_daily_analysis_success(self, mock_config, mock_storage_class, mock_run):
+        """Runs the analysis in this process, records history, nudges the app."""
         mock_storage = Mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-            _http_response(json_data={'status': 'running'}),
-            _http_response(json_data={
-                'status': 'done',
-                'result': {'success': True, 'activities_count': 100,
-                           'route_groups_count': 10, 'long_rides_count': 5},
-            }),
-        ]
-        session.post.return_value = _http_response(
-            json_data={'status': 'started'})
-        mock_session_class.return_value = session
-
-        from cron import daily_analysis
-        result = daily_analysis.main()
-
-        assert result == 0
-        session.post.assert_called_once()
-        assert '/api/analyze' in session.post.call_args[0][0]
-        # Ingest is the nightly sync's job now; analysis reads the cache.
-        assert session.post.call_args.kwargs['json']['fetch_new'] is False
-        # CSRF token forwarded on the POST
-        assert session.post.call_args.kwargs['headers']['X-CSRFToken'] == 'tok'
-        mock_storage.write.assert_called()
-
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
-    @patch('cron.daily_analysis.JSONStorage')
-    @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_already_running(self, mock_config, mock_storage_class,
-                                            mock_session_class, mock_sleep):
-        """A 409 from /api/analyze is treated as a graceful skip."""
-        mock_storage = Mock()
-        mock_storage.read.return_value = {'jobs': []}
-        mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.return_value = _http_response(
-            json_data={'csrf_token': 'tok'})
-        session.post.return_value = _http_response(
-            status_code=409, json_data={'status': 'already_running'})
-        mock_session_class.return_value = session
+        mock_run.return_value = _done_state()
 
         from cron import daily_analysis
         assert daily_analysis.main() == 0
 
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
+        mock_run.assert_called_once_with(source='cron', lower=True)
+        written = {c.args[0]: c.args[1] for c in mock_storage.write.call_args_list}
+        record = written['job_history.json']['jobs'][-1]
+        assert record['status'] == 'completed'
+        assert record['result']['activities_count'] == 100
+        assert written['status.json']['has_data'] is True
+        self.nudge.assert_called_once()
+
+    @patch('cron.daily_analysis.analysis_process.run_analysis', return_value=None)
     @patch('cron.daily_analysis.JSONStorage')
     @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_error_status(self, mock_config, mock_storage_class,
-                                         mock_session_class, mock_sleep):
-        """A job that ends in 'error' state exits 1 and records the failure."""
-        mock_storage = Mock()
-        mock_storage.read.return_value = {'jobs': []}
-        mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-            _http_response(json_data={'status': 'error',
-                                      'label': 'Error: boom'}),
-        ]
-        session.post.return_value = _http_response(
-            json_data={'status': 'started'})
-        mock_session_class.return_value = session
-
-        from cron import daily_analysis
-        result = daily_analysis.main()
-
-        assert result == 1
-        mock_storage.write.assert_called()  # Should still record failure
-
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
-    @patch('cron.daily_analysis.JSONStorage')
-    @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_error_payload_in_done_job(self, mock_config,
-                                                      mock_storage_class,
-                                                      mock_session_class,
-                                                      mock_sleep):
-        """A 'done' job whose result payload is an internal error exits 1.
-
-        run_full_analysis catches errors (e.g. Strava auth failure) and
-        returns {'status': 'error', ...} — the job state still reads 'done',
-        so the script must inspect the payload (found live on pi4, #498).
-        """
-        mock_storage = Mock()
-        mock_storage.read.return_value = {'jobs': []}
-        mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-            _http_response(json_data={
-                'status': 'done',
-                'result': {'status': 'error', 'activities_count': 0,
-                           'message': 'Analysis failed: Unauthorized'},
-            }),
-        ]
-        session.post.return_value = _http_response(
-            json_data={'status': 'started'})
-        mock_session_class.return_value = session
-
-        from cron import daily_analysis
-        result = daily_analysis.main()
-
-        assert result == 1
-        mock_storage.write.assert_called()  # failure recorded in history
-
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
-    @patch('cron.daily_analysis.JSONStorage')
-    @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_app_unreachable(self, mock_config, mock_storage_class,
-                                            mock_session_class, mock_sleep):
-        """Connection failure exits 1 and records the failure."""
-        mock_storage = Mock()
-        mock_storage.read.return_value = {'jobs': []}
-        mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.side_effect = Exception('connection refused')
-        mock_session_class.return_value = session
-
-        from cron import daily_analysis
-        result = daily_analysis.main()
-
-        assert result == 1
-        mock_storage.write.assert_called()
-
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
-    @patch('cron.daily_analysis.JSONStorage')
-    @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_survives_status_poll_timeout(self, mock_config,
-                                                         mock_storage_class,
-                                                         mock_session_class,
-                                                         mock_sleep):
-        """A stalled status poll is retried, not treated as a failed run.
-
-        Found live on pi4: the app process stalled ~60s under swap pressure,
-        one poll hit its 30s read timeout and the cron run reported failure
-        while the analysis itself finished normally.
-        """
-        import requests
-        mock_storage = Mock()
-        mock_storage.read.return_value = {'jobs': []}
-        mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-            requests.exceptions.ReadTimeout('read timed out'),
-            requests.exceptions.ConnectionError('connection reset'),
-            _http_response(json_data={'status': 'running'}),
-            _http_response(json_data={
-                'status': 'done',
-                'result': {'activities_count': 100},
-            }),
-        ]
-        session.post.return_value = _http_response(
-            json_data={'status': 'started'})
-        mock_session_class.return_value = session
-
+    def test_daily_analysis_already_running(self, mock_config, mock_storage_class, mock_run):
+        """Another run holding the lock is a graceful skip."""
+        mock_storage_class.return_value = Mock()
         from cron import daily_analysis
         assert daily_analysis.main() == 0
-        session.post.assert_called_once()
+        mock_storage_class.return_value.write.assert_not_called()
 
-    @patch('cron.daily_analysis.MAX_POLL_ERRORS', 2)
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
+    @patch('cron.daily_analysis.analysis_process.run_analysis')
     @patch('cron.daily_analysis.JSONStorage')
     @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_gives_up_after_max_poll_errors(self, mock_config,
-                                                           mock_storage_class,
-                                                           mock_session_class,
-                                                           mock_sleep):
-        """Polls that keep failing past the limit still fail the run."""
-        import requests
+    def test_daily_analysis_error_status(self, mock_config, mock_storage_class, mock_run):
+        """A run that ends in 'error' exits 1 and records the failure."""
         mock_storage = Mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
+        mock_run.return_value = _done_state(status='error', label='Error: boom',
+                                            result={'status': 'error', 'message': 'boom'})
 
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-        ] + [requests.exceptions.ReadTimeout('read timed out')] * 3
-        session.post.return_value = _http_response(
-            json_data={'status': 'started'})
-        mock_session_class.return_value = session
+        from cron import daily_analysis
+        assert daily_analysis.main() == 1
+        history = [c.args[1] for c in mock_storage.write.call_args_list
+                   if c.args[0] == 'job_history.json'][0]
+        assert history['jobs'][-1]['status'] == 'failed'
+        self.nudge.assert_not_called()
 
+    @patch('cron.daily_analysis.analysis_process.run_analysis')
+    @patch('cron.daily_analysis.JSONStorage')
+    @patch('cron.daily_analysis.ConfigManager.get_instance')
+    def test_daily_analysis_error_payload_in_done_job(self, mock_config, mock_storage_class, mock_run):
+        """A 'done' state whose result payload is an error still exits 1 (#498)."""
+        mock_storage = Mock()
+        mock_storage.read.return_value = {'jobs': []}
+        mock_storage_class.return_value = mock_storage
+        mock_run.return_value = _done_state(result={'status': 'error', 'activities_count': 0,
+                                                    'message': 'No cached activities'})
         from cron import daily_analysis
         assert daily_analysis.main() == 1
         mock_storage.write.assert_called()
 
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
+    @patch('cron.daily_analysis.analysis_process.run_analysis')
     @patch('cron.daily_analysis.JSONStorage')
     @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_retriggers_after_lost_job(self, mock_config,
-                                                      mock_storage_class,
-                                                      mock_session_class,
-                                                      mock_sleep):
-        """'idle' mid-run (worker restarted) re-triggers the analysis once."""
+    def test_daily_analysis_stopped_is_a_failure(self, mock_config, mock_storage_class, mock_run):
+        """Someone pressed Stop on the nightly run: no new results, exit 1."""
         mock_storage = Mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-            _http_response(json_data={'status': 'idle'}),
-            _http_response(json_data={'csrf_token': 'tok2'}),
-            _http_response(json_data={
-                'status': 'done',
-                'result': {'activities_count': 100},
-            }),
-        ]
-        session.post.return_value = _http_response(
-            json_data={'status': 'started'})
-        mock_session_class.return_value = session
-
-        from cron import daily_analysis
-        assert daily_analysis.main() == 0
-        assert session.post.call_count == 2
-        # The re-trigger uses the freshly fetched CSRF token
-        assert session.post.call_args.kwargs['headers']['X-CSRFToken'] == 'tok2'
-
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
-    @patch('cron.daily_analysis.JSONStorage')
-    @patch('cron.daily_analysis.ConfigManager.get_instance')
-    def test_daily_analysis_lost_twice_fails(self, mock_config,
-                                             mock_storage_class,
-                                             mock_session_class, mock_sleep):
-        """A second lost job fails the run instead of re-triggering forever."""
-        mock_storage = Mock()
-        mock_storage.read.return_value = {'jobs': []}
-        mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-            _http_response(json_data={'status': 'idle'}),
-            _http_response(json_data={'csrf_token': 'tok2'}),
-            _http_response(json_data={'status': 'idle'}),
-        ]
-        session.post.return_value = _http_response(
-            json_data={'status': 'started'})
-        mock_session_class.return_value = session
-
+        mock_run.return_value = _done_state(status='stopped', label='Analysis stopped',
+                                            result={'status': 'stopped'})
         from cron import daily_analysis
         assert daily_analysis.main() == 1
-        assert session.post.call_count == 2
+
+    @patch('cron.daily_analysis.analysis_process.run_analysis', side_effect=RuntimeError('disk full'))
+    @patch('cron.daily_analysis.JSONStorage')
+    @patch('cron.daily_analysis.ConfigManager.get_instance')
+    def test_daily_analysis_unexpected_exception(self, mock_config, mock_storage_class, mock_run):
+        mock_storage = Mock()
+        mock_storage.read.return_value = {'jobs': []}
+        mock_storage_class.return_value = mock_storage
+        from cron import daily_analysis
+        assert daily_analysis.main() == 1
+        mock_storage.write.assert_called()
 
 
 class TestNightlySync:
@@ -355,7 +182,8 @@ class TestNightlySync:
         summary = daily_analysis._nightly_sync()
 
         assert '/api/sync' in session.post.call_args[0][0]
-        assert session.post.call_args.kwargs['json'] == {'window': 'incremental'}
+        # analyse=False: the cron job runs the full analysis itself right after.
+        assert session.post.call_args.kwargs['json'] == {'window': 'incremental', 'analyse': False}
         assert summary['status'] == 'done'
         assert summary['new'] == 2
         assert summary['sources']['strava']['error'] == 'inactive'
@@ -393,22 +221,16 @@ class TestNightlySync:
         summary = daily_analysis._nightly_sync()
         assert summary['status'] == 'error'
 
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
+    @patch('cron.daily_analysis._nudge_app')
+    @patch('cron.daily_analysis.analysis_process.run_analysis')
     @patch('cron.daily_analysis.JSONStorage')
     @patch('cron.daily_analysis.ConfigManager.get_instance')
     def test_sync_failure_still_runs_analysis_and_is_recorded(self, mock_config, mock_storage_class,
-                                                              mock_session_class, mock_sleep):
+                                                              mock_run, mock_nudge):
         storage = Mock()
         storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = storage
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-            _http_response(json_data={'status': 'done', 'result': {'activities_count': 5}}),
-        ]
-        session.post.return_value = _http_response(json_data={'status': 'started'})
-        mock_session_class.return_value = session
+        mock_run.return_value = {'status': 'done', 'result': {'status': 'success', 'activities_count': 5}}
 
         from cron import daily_analysis
         with patch('cron.daily_analysis._nightly_sync', return_value={'status': 'error', 'error': 'x'}):
@@ -418,6 +240,14 @@ class TestNightlySync:
         record = history['jobs'][-1]
         assert record['status'] == 'degraded'
         assert record['sync'] == {'status': 'error', 'error': 'x'}
+
+    def test_nudge_app_never_raises(self):
+        import requests
+        from cron import daily_analysis
+        with patch('cron.daily_analysis.requests.get',
+                   side_effect=requests.ConnectionError('refused')) as get:
+            daily_analysis._nudge_app()
+        assert '/api/analyze/status' in get.call_args[0][0]
 
 
 class TestWeatherRefreshJob:
@@ -606,38 +436,26 @@ class TestSystemHealthJob:
 class TestCronJobHistory:
     """Tests for job history tracking."""
     
-    @patch('cron.daily_analysis.time.sleep')
-    @patch('cron.daily_analysis.requests.Session')
+    @patch('cron.daily_analysis._nudge_app')
+    @patch('cron.daily_analysis._nightly_sync', return_value={'status': 'disabled'})
+    @patch('cron.daily_analysis.analysis_process.run_analysis')
     @patch('cron.daily_analysis.JSONStorage')
     @patch('cron.daily_analysis.ConfigManager.get_instance')
     def test_job_history_recorded(self, mock_config, mock_storage_class,
-                                  mock_session_class, mock_sleep):
+                                  mock_run, mock_sync, mock_nudge):
         """Test job execution is recorded in history."""
-        # Setup mock storage
         mock_storage = Mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
-
-        session = Mock()
-        session.get.side_effect = [
-            _http_response(json_data={'csrf_token': 'tok'}),
-            _http_response(json_data={'status': 'done',
-                                      'result': {'activities_count': 100}}),
-        ]
-        session.post.return_value = _http_response(
-            json_data={'status': 'started'})
-        mock_session_class.return_value = session
+        mock_run.return_value = {'status': 'done', 'result': {'activities_count': 100}}
 
         from cron import daily_analysis
-        result = daily_analysis.main()
+        daily_analysis.main()
 
-        # Verify storage.write was called (job history recorded)
-        assert mock_storage.write.called
-        # Check that job_history.json was written
         write_calls = [call for call in mock_storage.write.call_args_list
                       if 'job_history.json' in str(call)]
         assert len(write_calls) > 0
-    
+
     def test_job_history_limit(self):
         """Test job history is limited to 100 entries."""
         from src.json_storage import JSONStorage

@@ -20,15 +20,15 @@ All cron jobs support **push notifications via ntfy.sh** for proactive monitorin
 ## Available Jobs
 
 ### 1. Daily Analysis (`daily_analysis.py`)
-- **Schedule**: Daily at 2 AM
-- **Purpose**: Trigger a full fetch + analysis in the running app via `POST /api/analyze`, then poll `/api/analyze/status` until done
-- **How**: Thin HTTP client — does **not** import the analysis stack (the app container does the work inside its own memory limit; see issue #498)
-- **Config**: `RIDE_OPTIMIZER_URL` (default `http://127.0.0.1:$APP_PORT`), `ANALYSIS_TIMEOUT` (default 3h), `ANALYSIS_POLL_INTERVAL` (default 30s)
+- **Schedule**: Daily at 4:30 AM (nothing runs 01:00–03:00, when the Pi's backups do — #691)
+- **Purpose**: Ask the running app to pull new activities (`POST /api/sync` with `analyse: false`), then run the full analysis
+- **How**: Runs the analysis in its own process (`app/jobs/analysis_process.py`, #657), inside the app container (`podman exec`) so it counts against the container's memory limit. Its ~1 GB peak goes away when it exits, instead of staying in the web worker; the worker reloads the results from disk when it notices the finished run
+- **Config**: `RIDE_OPTIMIZER_URL` (default `http://127.0.0.1:$APP_PORT`, for the sync), `SYNC_TIMEOUT` (default 1h), `ANALYSIS_NICE` (default 10)
 - **Logs**: `logs/cron_daily_analysis.log`
 - **Notifications**: Sends critical alert on failure
 
 ### 2. Weather Refresh (`weather_refresh.py`)
-- **Schedule**: Every 6 hours
+- **Schedule**: Every 6 hours, at quarter past
 - **Purpose**: Refresh home-location weather via `GET /api/weather` (the app caches it server-side)
 - **How**: Thin HTTP client — does **not** import the service stack (see issue #498)
 - **Config**: `RIDE_OPTIMIZER_URL` (default `http://127.0.0.1:$APP_PORT`)
@@ -36,7 +36,7 @@ All cron jobs support **push notifications via ntfy.sh** for proactive monitorin
 - **Notifications**: None (non-critical job)
 
 ### 3. Cache Cleanup (`cache_cleanup.py`)
-- **Schedule**: Daily at 3 AM
+- **Schedule**: Daily at 3:20 AM
 - **Purpose**: Remove old cache files based on retention policy
 - **Retention**:
   - Activities: 30 days
@@ -47,21 +47,22 @@ All cron jobs support **push notifications via ntfy.sh** for proactive monitorin
 - **Notifications**: Sends critical alert on failure
 
 ### 4. System Health Check (`system_health.py`)
-- **Schedule**: Every other hour
+- **Schedule**: Every other hour, skipping 02:00 (backups)
 - **Purpose**: Monitor system health and record status
 - **Checks**:
   - Disk space availability (alerts at 80% and 90%)
   - Cache file accessibility (alerts on corruption)
   - Last analysis age (alerts if >36 hours)
   - API responsiveness (alerts if unresponsive)
+  - Memory (#691): RSS + swap of each gunicorn process and the analysis process, and the container's cgroup totals; a worker over `monitoring.worker_memory_budget_mb` (default 600) is a warning
 - **Output**: Updates `cache/health_status.json`
-- **Logs**: `logs/cron_system_health.log`
+- **Logs**: `logs/cron_system_health.log` — one line when healthy, full detail otherwise
 - **Notifications**:
   - Critical: Disk >90%, cache corruption, API down
   - Warning: Disk >80%, stale data >36h
 
 ### 5. Error-Log Triage (`log_triage.py`, wrapped by `../scripts/log-triage.sh`)
-- **Schedule**: Weekly, Sunday at 3:30 AM (before log rotation runs)
+- **Schedule**: Weekly, Sunday at 3:30 AM
 - **Purpose**: Turn recurring ERROR/WARNING clusters in the other jobs' logs
   into deduped GitHub issues, so a repeating problem isn't only noticed if
   someone happens to be reading logs when it happens (#550)
@@ -118,15 +119,18 @@ crontab -e
 3. Add these lines (replace paths and container name):
 ```cron
 # Ride Optimizer - Smart Static Architecture
-0 2 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer python cron/daily_analysis.py >> logs/cron.log 2>&1
-0 */6 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer python cron/weather_refresh.py >> logs/cron.log 2>&1
-0 3 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer python cron/cache_cleanup.py >> logs/cron.log 2>&1
-0 */2 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer python cron/system_health.py >> logs/cron.log 2>&1
-30 3 * * 0 cd /path/to/ride-optimizer && ./scripts/log-triage.sh >> logs/cron_log_triage.log 2>&1
-0 4 * * 0 cd /path/to/ride-optimizer && ./scripts/rotate-logs.sh
+30 4 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer nice -n 10 ionice -t -c3 python cron/daily_analysis.py >> logs/cron.log 2>&1
+15 */6 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer nice -n 10 ionice -t -c3 python cron/weather_refresh.py >> logs/cron.log 2>&1
+20 3 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer nice -n 10 ionice -t -c3 python cron/cache_cleanup.py >> logs/cron.log 2>&1
+0 0,4-22/2 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer nice -n 10 ionice -t -c3 python cron/system_health.py >> logs/cron.log 2>&1
+30 3 * * 0 cd /path/to/ride-optimizer && nice -n 10 ./scripts/log-triage.sh >> logs/cron_log_triage.log 2>&1
 ```
 
-Jobs run **inside** the app container via `podman exec` rather than with the host's own Python — see [Architecture Notes](#why-podman-exec) below. `log-triage.sh` and `rotate-logs.sh` are the exception: they run as host bash directly, since they need `gh`/`git`/`gzip` against the host checkout, the same reason `weekly-maintenance.sh` does (`log-triage.sh` shells out to `podman exec ... python cron/log_triage.py` itself for the one step that needs the container's Python).
+Jobs run **inside** the app container via `podman exec` rather than with the host's own Python — see [Architecture Notes](#why-podman-exec) below. `log-triage.sh` is the exception: it runs as host bash directly, since it needs `gh`/`git` against the host checkout, the same reason `weekly-maintenance.sh` does (`log-triage.sh` shells out to `podman exec ... python cron/log_triage.py` itself for the one step that needs the container's Python).
+
+Every job runs under `nice -n 10 ionice -c3`, so the Pi's interactive apps get CPU and the SD card first (#691). `install_cron.sh` keeps its entries between `# >>> ride-optimizer cron jobs` markers and replaces that block on a re-install, so re-run it after changing `crontab.template`.
+
+**Log rotation** is the host's logrotate, not a cron entry: `sudo ./scripts/install-log-rotation.sh` installs `deploy/ride-optimizer.logrotate` (weekly or at 2MB, 4 copies, `copytruncate`). The old cron-based rotation never fired on the Pi (#545/#553/#691).
 
 ## Testing Jobs
 
@@ -284,7 +288,7 @@ instead of whatever's installed system-wide on the host.
 
 Each job:
 1. Runs as standalone process
-2. Talks to the running app over HTTP where possible (`daily_analysis.py`, `weather_refresh.py`) so the heavy lifting happens once, inside the app container's memory budget — the jobs themselves import only stdlib + `requests` + light helpers
+2. Runs inside the app container's memory budget. `daily_analysis.py` runs the analysis in its own short-lived process (#657); `weather_refresh.py` talks to the running app over HTTP
 3. Records execution in `job_history.json`
 4. Exits cleanly after completion
 5. No shared state between runs
@@ -314,6 +318,6 @@ The cron jobs replace these APScheduler jobs:
 - `run_weather_refresh()` → `weather_refresh.py`
 - `run_cache_cleanup()` → `cache_cleanup.py`
 - `check_system_health()` → `system_health.py`
-- `run_log_rotation()` → `scripts/rotate-logs.sh` (weekly, unconditional gzip + 30-day delete — see #545/#553)
+- `run_log_rotation()` → host logrotate, `deploy/ride-optimizer.logrotate` (#691)
 
 Job history format is compatible, so historical data is preserved.

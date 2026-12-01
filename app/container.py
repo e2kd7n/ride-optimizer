@@ -65,6 +65,10 @@ class ServiceContainer:
 
         # --- job state ---
         self.jobs: JobRegistry = JobRegistry()
+        # The full analysis runs in its own process (#657); this reloads
+        # its results into the services above when a run finishes.
+        from app.jobs.analysis_process import ResultsReloader
+        self.analysis_results: ResultsReloader = ResultsReloader(self)
 
         self._initialised: bool = False
         # initialise() takes ~15s on the Pi with full history. Without this,
@@ -364,6 +368,9 @@ class ServiceContainer:
                     service = CleanupService(self.get_garmin_service,
                                              regroup=self.start_background_regroup)
                     service.initialize()
+                    # A gunicorn recycle waits for its batch/refresh thread (#690).
+                    from app.jobs.job_state import register_busy_check
+                    register_busy_check(service.is_busy)
                     self.cleanup_service = service
         return self.cleanup_service
 
@@ -383,46 +390,16 @@ class ServiceContainer:
                 logger.warning("Could not resume Data Cleanup runner: %s", exc)
 
     def start_background_regroup(self, reason: str = '') -> bool:
-        """Re-run the (incremental) analysis in the background, as /api/analyze
-        does, so route grouping reflects a changed activity cache. Returns
-        False if an analysis is already running or unavailable."""
-        from datetime import datetime
-        jobs = self.jobs
-        if not jobs.analysis.try_start({
-            'status': 'running', 'phase': 'starting', 'fetched': 0, 'preview_ready': False,
-            'preview_count': 0, 'label': f'Regrouping after {reason}…' if reason else 'Starting…',
-            'started_at': datetime.now().isoformat(), 'result': None,
-            'routes_done': 0, 'routes_total': 0, 'eta_secs': None,
-        }):
+        """Re-run the (incremental) analysis, as /api/analyze does, so route
+        grouping reflects a changed activity cache. It runs in its own
+        process (#657); this worker reloads the results when it finishes.
+        Returns False if an analysis is already running or can't start."""
+        from app.jobs import analysis_process
+        try:
+            started = analysis_process.spawn(source=f"regroup: {reason}" if reason else 'regroup')
+        except Exception as exc:
+            logger.error("Could not start the regroup analysis: %s", exc, exc_info=True)
             return False
-        self.initialise()
-        analysis_service = self.analysis_service
-        if analysis_service is None:
-            jobs.analysis.reset({'status': 'idle', 'started_at': None, 'result': None})
-            return False
-
-        def _run():
-            try:
-                result = analysis_service.run_full_analysis(
-                    force_refresh=False, skip_strava_fetch=True,
-                    on_progress=jobs.analysis.update, stop_check=jobs.analysis_stop.is_set)
-                outcome = result.get('status') if isinstance(result, dict) else 'error'
-                if outcome in ('error', 'stopped'):
-                    jobs.analysis.update(status=outcome, phase=outcome, result=result,
-                                         label='Regroup did not finish — previous results kept')
-                    return
-                jobs.analysis.update(status='done', phase='done', result=result,
-                                     label=f"Done — {result.get('activities_count', 0):,} activities")
-                self.refresh_services('commute', 'planner')
-                if self.exploration_service is not None:
-                    self.exploration_service.invalidate_caches()
-            except Exception as exc:
-                logger.error("Background regroup failed: %s", exc, exc_info=True)
-                jobs.analysis.update(status='error', phase='error',
-                                     result={'status': 'error', 'message': str(exc)},
-                                     label=f'Error: {exc}')
-            finally:
-                jobs.analysis_stop.clear()
-
-        threading.Thread(target=_run, daemon=True).start()
-        return True
+        if not started:
+            logger.info("Regroup after %s skipped: an analysis is already running", reason or 'change')
+        return started
