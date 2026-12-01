@@ -4,6 +4,14 @@
 #   sed -e "s|__APP_USER__|$USER|g" -e "s|__APP_DIR__|$PWD|g" \
 #       deploy/ride-optimizer.service | sudo tee /etc/systemd/system/ride-optimizer.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ride-optimizer
+#
+# Matches the unit installed on pi4 (2026-12-01). No ExecStartPre chown of
+# config/: config/ must stay owned by the container's subuid, or the app can't
+# write config/credentials.json (OAuth token refresh). pi-auto-update.sh opens
+# it up with a temporary `chmod o+w` for git instead.
+#
+# ExecStart goes through scripts/compose-up.sh, not bare `podman-compose up`:
+# it adds the swap cap and stop timeout compose can't express (#690).
 [Unit]
 Description=Ride Optimizer — start container on boot
 After=network-online.target
@@ -12,12 +20,14 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+User=__APP_USER__
 WorkingDirectory=__APP_DIR__
-ExecStartPre=+/bin/chown -R __APP_USER__:__APP_USER__ __APP_DIR__/config
+Environment=PATH=/home/__APP_USER__/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=__APP_DIR__/scripts/compose-up.sh
 ExecStop=/home/__APP_USER__/.local/bin/podman-compose down
-User=__APP_USER__
-Environment=PATH=/home/__APP_USER__/.local/bin:/usr/local/bin:/usr/bin:/bin
+TimeoutStartSec=120
+Restart=on-failure
+RestartSec=30s
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=ride-optimizer

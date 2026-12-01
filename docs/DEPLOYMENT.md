@@ -98,22 +98,24 @@ Manual trigger:
 ./scripts/pi-auto-update.sh --force
 ```
 
-### Rootless Podman
+### Start on boot
 
-If running rootless, use a user-level unit:
+`deploy/ride-optimizer.service` is a system unit that runs rootless podman as
+your user (`User=`). Render the placeholders and install it (this is how pi4
+is set up):
 
 ```bash
-mkdir -p ~/.config/systemd/user/
-cp deploy/ride-optimizer.service ~/.config/systemd/user/
-nano ~/.config/systemd/user/ride-optimizer.service
+sed -e "s|__APP_USER__|$USER|g" -e "s|__APP_DIR__|$PWD|g"     deploy/ride-optimizer.service | sudo tee /etc/systemd/system/ride-optimizer.service
+sudo systemctl daemon-reload
+sudo systemctl enable ride-optimizer.service
 
-systemctl --user daemon-reload
-systemctl --user enable ride-optimizer.service
-systemctl --user start ride-optimizer.service
-
-# Keep services running after logout
+# Rootless containers need lingering to survive logout
 loginctl enable-linger $USER
 ```
+
+It starts the container through `scripts/compose-up.sh`. Don't add a `chown`
+of `config/` to it: the app writes `config/credentials.json` as the
+container's subuid.
 
 ## Local Development Build
 

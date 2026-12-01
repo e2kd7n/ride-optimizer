@@ -62,7 +62,7 @@ All cron jobs support **push notifications via ntfy.sh** for proactive monitorin
   - Warning: Disk >80%, stale data >36h
 
 ### 5. Error-Log Triage (`log_triage.py`, wrapped by `../scripts/log-triage.sh`)
-- **Schedule**: Weekly, Sunday at 3:30 AM
+- **Schedule**: Weekly, Sunday at 3:30 AM — **opt-in**: `cron/crontab.maintenance.template`, installed only with `install_cron.sh --with-maintenance` (pi4 runs without it)
 - **Purpose**: Turn recurring ERROR/WARNING clusters in the other jobs' logs
   into deduped GitHub issues, so a repeating problem isn't only noticed if
   someone happens to be reading logs when it happens (#550)
@@ -123,12 +123,13 @@ crontab -e
 15 */6 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer nice -n 10 ionice -t -c3 python cron/weather_refresh.py >> logs/cron.log 2>&1
 20 3 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer nice -n 10 ionice -t -c3 python cron/cache_cleanup.py >> logs/cron.log 2>&1
 0 0,4-22/2 * * * cd /path/to/ride-optimizer && podman exec ride-optimizer nice -n 10 ionice -t -c3 python cron/system_health.py >> logs/cron.log 2>&1
-30 3 * * 0 cd /path/to/ride-optimizer && nice -n 10 ./scripts/log-triage.sh >> logs/cron_log_triage.log 2>&1
+# Optional (install_cron.sh --with-maintenance): weekly log triage and weekly maintenance,
+# see cron/crontab.maintenance.template
 ```
 
 Jobs run **inside** the app container via `podman exec` rather than with the host's own Python — see [Architecture Notes](#why-podman-exec) below. `log-triage.sh` is the exception: it runs as host bash directly, since it needs `gh`/`git` against the host checkout, the same reason `weekly-maintenance.sh` does (`log-triage.sh` shells out to `podman exec ... python cron/log_triage.py` itself for the one step that needs the container's Python).
 
-Every job runs under `nice -n 10 ionice -c3`, so the Pi's interactive apps get CPU and the SD card first (#691). `install_cron.sh` keeps its entries between `# >>> ride-optimizer cron jobs` markers and replaces that block on a re-install, so re-run it after changing `crontab.template`.
+Every job runs under `nice -n 10 ionice -c3`, so the Pi's interactive apps get CPU and the SD card first (#691). `install_cron.sh` keeps its entries between `# >>> ride-optimizer cron jobs` markers and replaces that block on a re-install, so re-run it after changing `crontab.template`. `--with-maintenance` adds `crontab.maintenance.template` (log triage files GitHub issues, weekly maintenance commits and pushes); without it a re-install removes them.
 
 **Log rotation** is the host's logrotate, not a cron entry: `sudo ./scripts/install-log-rotation.sh` installs `deploy/ride-optimizer.logrotate` (weekly or at 2MB, 4 copies, `copytruncate`). The old cron-based rotation never fired on the Pi (#545/#553/#691).
 

@@ -56,7 +56,8 @@ services:
       retries: 3
       start_period: 180s
 
-    # 1536m, not 512m: the container holds the web worker (~300-400MB) and,
+    # 1536m, not 512m: the container holds the web worker (~500MB measured
+    # on pi4 2026-12-01, caches loaded) and,
     # for ~10 min a night, the analysis process (#657), which peaks near
     # 940MB (anon) through long-ride matching at 8k activities. At 512m the
     # analysis was OOM-killed at the end, losing the whole run (2026-10-04).

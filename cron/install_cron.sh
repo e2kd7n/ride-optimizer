@@ -1,7 +1,23 @@
 #!/bin/bash
 # Install Ride Optimizer cron jobs for Smart Static architecture
+#
+# Usage: cron/install_cron.sh [--yes] [--with-maintenance]
+#   --yes               don't ask before replacing the installed block
+#   --with-maintenance  also install cron/crontab.maintenance.template
+#                       (weekly log triage, which files GitHub issues, and
+#                       weekly maintenance, which commits and pushes)
 
 set -e
+
+ASSUME_YES=false
+WITH_MAINTENANCE=false
+for arg in "$@"; do
+    case "$arg" in
+        --yes) ASSUME_YES=true ;;
+        --with-maintenance) WITH_MAINTENANCE=true ;;
+        *) echo "Unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
 
 # Get project root directory
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,9 +46,16 @@ fi
 # Create crontab file from template
 echo "Creating crontab configuration..."
 CRONTAB_FILE="$PROJECT_ROOT/cron/crontab.generated"
-sed -e "s|PROJECT_PATH|$PROJECT_ROOT|g" \
-    -e "s|CONTAINER_NAME|$CONTAINER_NAME|g" \
-    "$PROJECT_ROOT/cron/crontab.template" > "$CRONTAB_FILE"
+TEMPLATES=("$PROJECT_ROOT/cron/crontab.template")
+if [ "$WITH_MAINTENANCE" = true ]; then
+    TEMPLATES+=("$PROJECT_ROOT/cron/crontab.maintenance.template")
+fi
+for template in "${TEMPLATES[@]}"; do
+    sed -e "s|PROJECT_PATH|$PROJECT_ROOT|g" \
+        -e "s|CONTAINER_NAME|$CONTAINER_NAME|g" \
+        "$template"
+    echo ""
+done > "$CRONTAB_FILE"
 
 echo ""
 echo "Generated crontab configuration:"
@@ -73,7 +96,7 @@ echo "=========================================="
 echo ""
 
 # Ask user to confirm installation (--yes skips the prompt)
-if [[ "${1:-}" != "--yes" ]]; then
+if [ "$ASSUME_YES" != true ]; then
     read -p "Replace them with the jobs above? (y/n) " -n 1 -r
     echo
     if [[ ! $REPLY =~ ^[Yy]$ ]]; then

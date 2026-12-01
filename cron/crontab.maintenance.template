@@ -1,0 +1,18 @@
+# Ride Optimizer - optional weekly maintenance jobs.
+# Installed only with `cron/install_cron.sh --with-maintenance`: they act
+# outside the Pi (log triage files GitHub issues; weekly maintenance commits
+# and pushes to the repo), and pi4 runs without them as of 2026-12-01.
+
+# Error-log triage weekly on Sunday at 3:30 AM. Files (deduped, capped)
+# GitHub issues for recurring ERROR/WARNING clusters in logs/cron*.log; runs
+# inside the container so it can reuse src/pii_sanitizer for redaction. See
+# scripts/log-triage.sh.
+30 3 * * 0 cd PROJECT_PATH && nice -n 10 ./scripts/log-triage.sh >> logs/cron_log_triage.log 2>&1
+
+# Weekly maintenance (docs/issue hygiene, backups, worktree pruning) — Sunday at 5 AM.
+# Runs as host bash directly, not podman exec: it needs git/gh/jq against the
+# host checkout itself, not the containerized app's bind-mounted data/config.
+# AUTO_COMMIT_MAINTENANCE=true is what makes this unattended run auto-commit
+# and push ISSUE_PRIORITIES.md/the maintenance log — see
+# docs/releases/maintenance/WEEKLY_MAINTENANCE.md. Requires GH_TOKEN in .env.
+0 5 * * 0 cd PROJECT_PATH && AUTO_COMMIT_MAINTENANCE=true nice -n 10 ionice -t -c3 ./scripts/weekly-maintenance.sh >> logs/cron_weekly_maintenance.log 2>&1

@@ -8,6 +8,14 @@
 
 set -euo pipefail
 
+# The whole script is one function, called on the last line. Bash reads a
+# script file as it runs, so when the git fast-forward below rewrote this
+# file mid-run, bash went on executing a mix of old and new lines: on the
+# #692 deploy it still started the container with the old command and
+# dropped the new swap cap. A function is parsed in full before it runs.
+# (The body is deliberately not re-indented, to keep its history readable.)
+main() {
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 # shellcheck source=utilities.sh
@@ -69,6 +77,9 @@ stop_spinner ok
 # by hand (#597). Fast-forward only: never clobber a diverged checkout.
 section "Syncing Config" "🔄"
 
+# Blob id of this script before the fast-forward, to re-exec if it changes.
+_self_before=$(git rev-parse "HEAD:scripts/pi-auto-update.sh" 2>/dev/null || echo "")
+
 if git fetch origin main --quiet 2>/dev/null; then
     if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
         echo -e "  ${GREEN}✓${NC}  Checkout already up to date"
@@ -89,6 +100,14 @@ if git fetch origin main --quiet 2>/dev/null; then
     fi
 else
     echo -e "  ${YELLOW}⚠️  git fetch failed — skipping checkout sync, config may be stale${NC}"
+fi
+
+# The update changed this script: run the new version for the rest of this
+# update instead of finishing with the old logic. Once only (the guard), and
+# exec skips the EXIT trap, which is right: nothing has failed.
+if [ -z "${RO_AUTO_UPDATE_REEXEC:-}" ] && [ -n "$_self_before" ]         && [ "$(git rev-parse "HEAD:scripts/pi-auto-update.sh" 2>/dev/null)" != "$_self_before" ]; then
+    echo -e "  ${BLUE}↻  This script changed in the update — continuing with the new version${NC}"
+    RO_AUTO_UPDATE_REEXEC=1 exec "$SCRIPT_DIR/pi-auto-update.sh" "$@"
 fi
 
 # ── Pull image ───────────────────────────────────────────────────────────────
@@ -180,3 +199,8 @@ stop_spinner ok
 
 section "Summary" "🚲"
 echo -e "  ${GREEN}✓ Deployment complete.${NC}"
+
+}
+
+main "$@"
+exit $?

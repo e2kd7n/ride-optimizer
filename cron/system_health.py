@@ -48,7 +48,12 @@ logging.getLogger(__name__).setLevel(logging.INFO)
 logger = SecureLogger(__name__)
 
 # RSS + swap a gunicorn worker may hold before the check warns (#690/#691).
-# The worker idles at ~300-400 MB; it used to creep past 1.2 GB.
+# Derived, not a guess: the container's 1536 MB cap minus the nightly
+# analysis process's ~940 MB peak (#657). Past it, the nightly run no longer
+# fits beside the worker. Measured on pi4 2026-12-01: the worker sits at
+# ~504 MB with its caches loaded (it used to creep past 1.2 GB). If the
+# warning fires routinely, the worker is growing faster than the daily
+# max_requests recycle, which is the regression this check is for.
 DEFAULT_WORKER_MEMORY_BUDGET_MB = 600
 
 

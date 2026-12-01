@@ -140,7 +140,8 @@ weekly checklist above. It's runnable two ways:
 This never auto-commits — `ISSUE_PRIORITIES.md` and this file's "Last Sync Date" section are
 regenerated locally, left for you to review and commit by hand.
 
-**Unattended, via cron on pi4** — `cron/crontab.template` installs it Sundays at 5 AM, run as
+**Unattended, via cron (opt-in)** — `cron/crontab.maintenance.template` installs it Sundays at 5 AM
+(only with `cron/install_cron.sh --with-maintenance`; pi4 runs without it as of 2026-12-01), run as
 host bash directly (not `podman exec`, unlike the app's own cron jobs: it needs `git`/`gh`/`jq`
 against the host checkout itself, not the containerized app's bind-mounted `data/`/`config/`).
 The cron entry sets `AUTO_COMMIT_MAINTENANCE=true`, which is the only thing that makes this path
