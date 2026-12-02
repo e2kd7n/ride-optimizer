@@ -68,3 +68,78 @@ class TestRefreshServices:
         container.refresh_services('commute')
 
         assert container._initialised is True
+
+
+class TestNoHalfInitialisedServices:
+    """#665: services are published only once fully initialised, and
+    concurrent refreshes don't rebuild the same service at once."""
+
+    def test_commute_service_published_only_after_initialize(self, monkeypatch):
+        import app.services.commute_service as cs_mod
+
+        container = ServiceContainer()
+        container.analysis_service = MagicMock()
+        old = object()
+        container.commute_service = old
+        seen_during_init = []
+
+        class FakeCommute:
+            def __init__(self, **_kw):
+                pass
+
+        def fake_load(service):
+            seen_during_init.append(container.commute_service)
+
+        monkeypatch.setattr(cs_mod, 'CommuteService', FakeCommute)
+        container._load_commute_data = fake_load
+
+        container._init_commute()
+
+        assert seen_during_init == [old]
+        assert isinstance(container.commute_service, FakeCommute)
+
+    def test_planner_service_published_only_after_initialize(self, monkeypatch):
+        import app.services.planner_service as ps_mod
+
+        container = ServiceContainer()
+        container.analysis_service = MagicMock()
+        container.analysis_service.get_long_rides.return_value = ['ride']
+        seen_during_init = []
+
+        class FakePlanner:
+            def __init__(self, **_kw):
+                pass
+
+            def initialize(self, rides):
+                seen_during_init.append(container.planner_service)
+
+        monkeypatch.setattr(ps_mod, 'PlannerService', FakePlanner)
+
+        container._init_planner()
+
+        assert seen_during_init == [None]
+        assert isinstance(container.planner_service, FakePlanner)
+
+    def test_concurrent_refreshes_are_serialised(self):
+        import threading
+        import time
+
+        container = ServiceContainer()
+        container._initialised = True
+        active = []
+        overlap = []
+
+        def slow_init():
+            active.append(1)
+            if len(active) > 1:
+                overlap.append(True)
+            time.sleep(0.05)
+            active.pop()
+
+        container._init_commute = slow_init
+        threads = [threading.Thread(target=container.refresh_services, args=('commute',)) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not overlap

@@ -76,6 +76,10 @@ class ServiceContainer:
         # loads) built its own full set of services, each parsing the ~75MB
         # route caches: 3 AnalysisService loads were seen on one cold boot.
         self._init_lock: threading.Lock = threading.Lock()
+        # Serialises refresh_services() (#665): a settings save, a finishing
+        # analysis and a Strava callback could otherwise rebuild the same
+        # service concurrently.
+        self._refresh_lock: threading.Lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Public interface
@@ -153,18 +157,23 @@ class ServiceContainer:
             'commute': self._init_commute,
             'planner': self._init_planner,
         }
-        for name in names:
-            init_fn = dispatch.get(name)
-            if init_fn is None:
-                logger.warning("refresh_services: unknown service name %r", name)
-                continue
-            try:
-                init_fn()
-            except Exception as exc:
-                logger.error("refresh_services: failed to refresh '%s': %s", name, exc, exc_info=True)
+        with self._refresh_lock:
+            for name in names:
+                init_fn = dispatch.get(name)
+                if init_fn is None:
+                    logger.warning("refresh_services: unknown service name %r", name)
+                    continue
+                try:
+                    init_fn()
+                except Exception as exc:
+                    logger.error("refresh_services: failed to refresh '%s': %s", name, exc, exc_info=True)
 
     # ------------------------------------------------------------------
     # Private per-service init helpers
+    #
+    # Each builds and fully initialises its service in a local and only then
+    # assigns it (#665), so a request never sees a half-initialised one —
+    # e.g. a CommuteService with no route groups yet.
     # ------------------------------------------------------------------
 
     def _init_weather(self) -> None:
@@ -207,13 +216,14 @@ class ServiceContainer:
     def _init_commute(self) -> None:
         try:
             from app.services.commute_service import CommuteService
-            self.commute_service = CommuteService(
+            service = CommuteService(
                 weather_service=self.weather_service,
                 trainerroad_service=self.trainerroad_service,
                 settings_service=self.settings_service,
             )
-            if self.analysis_service and self.commute_service:
-                self._load_commute_data()
+            if self.analysis_service:
+                self._load_commute_data(service)
+            self.commute_service = service
         except Exception as exc:
             logger.error("CommuteService failed to initialize: %s", exc, exc_info=True)
             self.commute_service = None
@@ -221,18 +231,19 @@ class ServiceContainer:
     def _init_planner(self) -> None:
         try:
             from app.services.planner_service import PlannerService
-            self.planner_service = PlannerService(weather_service=self.weather_service)
-            if self.analysis_service and self.planner_service:
+            service = PlannerService(weather_service=self.weather_service)
+            if self.analysis_service:
                 long_rides = self.analysis_service.get_long_rides()
                 if long_rides:
-                    self.planner_service.initialize(long_rides)
+                    service.initialize(long_rides)
                     logger.info("PlannerService initialized with %d long rides", len(long_rides))
+            self.planner_service = service
         except Exception as exc:
             logger.error("PlannerService failed to initialize: %s", exc, exc_info=True)
             self.planner_service = None
 
-    def _load_commute_data(self) -> None:
-        """Populate CommuteService from cached analysis results."""
+    def _load_commute_data(self, commute_service) -> None:
+        """Populate a (not yet published) CommuteService from cached analysis results."""
         from src.config_manager import ConfigManager
         config = ConfigManager.get_instance()
 
@@ -261,7 +272,7 @@ class ServiceContainer:
                     raise ValueError(f"Invalid location coordinates in config: {exc}")
 
             enable_weather = config.get('weather.enabled', True)
-            self.commute_service.initialize(
+            commute_service.initialize(
                 route_groups=route_groups,
                 home_location=home_location,
                 work_location=work_location,
