@@ -680,19 +680,23 @@
                 setCardExpanded('icu-card-toggle', 'icu-card-body', false);
             }
 
-            disconnectBtn.addEventListener('click', async () => {
-                if (!confirm('Disconnect intervals.icu? This will remove your saved credentials.')) return;
-                try {
-                    await window.apiClient.fetch('/intervals/disconnect', { method: 'POST' });
-                    if (typeof showToast === 'function') showToast('intervals.icu disconnected', 'info');
-                    athleteInput.value = '';
-                    await loadIcuStatus();
-                } catch (e) {
-                    if (typeof showToast === 'function') showToast('Failed to disconnect intervals.icu', 'error');
-                }
-            }, { once: true });
-
+            // Named references (see connectIcu's comment below): an inline
+            // { once: true } listener only went away after it fired, so each
+            // reload stacked another and one click confirmed twice (#673).
+            disconnectBtn.addEventListener('click', disconnectIcu);
             document.getElementById('icu-connect-btn').addEventListener('click', connectIcu);
+        }
+
+        async function disconnectIcu() {
+            if (!confirm('Disconnect intervals.icu? This will remove your saved credentials.')) return;
+            try {
+                await window.apiClient.fetch('/intervals/disconnect', { method: 'POST' });
+                if (typeof showToast === 'function') showToast('intervals.icu disconnected', 'info');
+                document.getElementById('icu-athlete-id').value = '';
+                await loadIcuStatus();
+            } catch (e) {
+                if (typeof showToast === 'function') showToast('Failed to disconnect intervals.icu', 'error');
+            }
         }
 
         // loadIcuStatus() re-runs after every connect/disconnect (and on
@@ -767,19 +771,20 @@
                 setCardExpanded('ors-card-toggle', 'ors-card-body', false);
             }
 
-            disconnectBtn.addEventListener('click', async () => {
-                if (!confirm('Remove ORS API key? Road routing on the Explore page will be unavailable until you add a new key.')) return;
-                try {
-                    await window.apiClient.fetch('/ors/disconnect', { method: 'POST' });
-                    if (typeof showToast === 'function') showToast('ORS API key removed', 'info');
-                    document.getElementById('ors-api-key').value = '';
-                    await loadOrsStatus();
-                } catch (e) {
-                    if (typeof showToast === 'function') showToast('Failed to remove ORS key', 'error');
-                }
-            }, { once: true });
-
+            disconnectBtn.addEventListener('click', disconnectOrs);  // named: see #673 above
             document.getElementById('ors-save-btn').addEventListener('click', saveOrsKey);
+        }
+
+        async function disconnectOrs() {
+            if (!confirm('Remove ORS API key? Road routing on the Explore page will be unavailable until you add a new key.')) return;
+            try {
+                await window.apiClient.fetch('/ors/disconnect', { method: 'POST' });
+                if (typeof showToast === 'function') showToast('ORS API key removed', 'info');
+                document.getElementById('ors-api-key').value = '';
+                await loadOrsStatus();
+            } catch (e) {
+                if (typeof showToast === 'function') showToast('Failed to remove ORS key', 'error');
+            }
         }
 
         // See connectIcu()'s comment above: named reference so repeated
@@ -1164,16 +1169,18 @@
             disconnectBtn.classList.toggle('d-none', !connected);
             setCardExpanded('strava-card-toggle', 'strava-card-body', connected);
 
-            disconnectBtn.addEventListener('click', async () => {
-                if (!confirm('Disconnect Strava? This will remove your saved credentials and you will need to re-authenticate.')) return;
-                try {
-                    await window.apiClient.fetch('/strava/disconnect', { method: 'POST' });
-                    if (typeof showToast === 'function') showToast('Strava disconnected', 'info');
-                    await loadStravaStatus();
-                } catch (e) {
-                    if (typeof showToast === 'function') showToast('Failed to disconnect Strava', 'error');
-                }
-            }, { once: true });
+            disconnectBtn.addEventListener('click', disconnectStrava);  // named: see #673
+        }
+
+        async function disconnectStrava() {
+            if (!confirm('Disconnect Strava? This will remove your saved credentials and you will need to re-authenticate.')) return;
+            try {
+                await window.apiClient.fetch('/strava/disconnect', { method: 'POST' });
+                if (typeof showToast === 'function') showToast('Strava disconnected', 'info');
+                await loadStravaStatus();
+            } catch (e) {
+                if (typeof showToast === 'function') showToast('Failed to disconnect Strava', 'error');
+            }
         }
 
         async function loadCacheInfo() {
