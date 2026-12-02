@@ -428,7 +428,9 @@ class ResultsReloader:
         self._lock = threading.Lock()
         self._loaded: Optional[str] = None
         self._reloading: Optional[str] = None
-        self._last_check = 0.0
+        # -inf, not 0.0: time.monotonic() can be under check_interval on a
+        # freshly booted host (CI runners), which skipped the first check.
+        self._last_check = float("-inf")
         self._last_mtime: Optional[float] = None
 
     @property
