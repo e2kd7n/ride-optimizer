@@ -113,22 +113,51 @@ _WATER_BACKGROUND_SLOT_WAIT_S = 120
 #: Placeholder value for a visited tile in a TileCoverage response (#579).
 #: Every consumer (exploration-worker.js, explore.js's drawTileGrid) only
 #: ever reads Object.keys(coverageData.visited) — the per-tile
-#: {"first_ridden": ..., "activity_ids": [...]} detail the tile index keeps
-#: internally was being shipped over the wire and silently discarded on
-#: every request. At full-history scale (65k+ tiles observed in
-#: production) that's several MB of wasted payload over cellular. The full
-#: detail still lives in the on-disk/in-memory tile index (see
-#: _build_or_update_tile_index) for incremental-update bookkeeping — only
-#: the response-building path (get_tile_coverage/get_tile_coverage_all)
-#: drops it before handing tiles to a caller.
+#: per-tile detail the tile index used to keep was being shipped over the
+#: wire and silently discarded on every request. The index itself no longer
+#: keeps any per-tile detail (#659) — just the set of tiles.
 _TRIMMED_TILE_VALUE = 1
+
+#: Tile index buckets (#659): tiles are grouped by (tx >> _BUCKET_SHIFT,
+#: ty >> _BUCKET_SHIFT), i.e. 64x64-tile blocks, so a viewport query only
+#: visits the blocks it overlaps instead of every tile ever ridden.
+_BUCKET_SHIFT = 6
+
+#: On-disk tile index format. 1 = {"x,y": {"first_ridden", "activity_ids"}}
+#: (converted on load, no rebuild needed); 2 = [[tx, ty], ...].
+_TILE_INDEX_VERSION = 2
+
+
+def _make_tile_index(indexed_ids, tiles) -> dict:
+    """An immutable-by-convention tile index: the indexed activity ids, the
+    set of (tx, ty) tiles, and the tiles grouped into buckets."""
+    tiles = frozenset(tiles)
+    buckets: Dict[Tuple[int, int], list] = {}
+    for tx, ty in tiles:
+        buckets.setdefault((tx >> _BUCKET_SHIFT, ty >> _BUCKET_SHIFT), []).append((tx, ty))
+    return {
+        "indexed_activity_ids": frozenset(indexed_ids),
+        "tiles": tiles,
+        "buckets": {b: tuple(v) for b, v in buckets.items()},
+    }
+
+
+def _tiles_in_range(index: dict, min_tx: int, min_ty: int, max_tx: int, max_ty: int):
+    """Yield the index's tiles inside the inclusive tile range."""
+    buckets = index["buckets"]
+    for bx in range(min_tx >> _BUCKET_SHIFT, (max_tx >> _BUCKET_SHIFT) + 1):
+        for by in range(min_ty >> _BUCKET_SHIFT, (max_ty >> _BUCKET_SHIFT) + 1):
+            for tx, ty in buckets.get((bx, by), ()):
+                if min_tx <= tx <= max_tx and min_ty <= ty <= max_ty:
+                    yield tx, ty
 
 
 def find_yard(tile_keys) -> List[str]:
     """Squadrats "yard": the largest 4-connected group of collected tiles in
     which every tile has all four N/E/S/W neighbours collected (diagonals
-    don't matter). `tile_keys` is any container of "x,y" keys. Returns the
-    yard's keys sorted, or [] when no tile qualifies.
+    don't matter). `tile_keys` is any container of "x,y" keys or (x, y)
+    int tuples. Returns the yard's "x,y" keys sorted, or [] when no tile
+    qualifies.
 
     Must run over the *full* ridden-tile set, not a bbox slice of it: a
     neighbour outside the bbox would look uncollected, so the yard would
@@ -138,8 +167,11 @@ def find_yard(tile_keys) -> List[str]:
     """
     tiles = set()
     for key in tile_keys:
-        x, y = key.split(",")
-        tiles.add((int(x), int(y)))
+        if isinstance(key, str):
+            x, y = key.split(",")
+            tiles.add((int(x), int(y)))
+        else:
+            tiles.add((int(key[0]), int(key[1])))
     interior = {
         (x, y) for (x, y) in tiles
         if (x + 1, y) in tiles and (x - 1, y) in tiles
@@ -940,11 +972,17 @@ class CoverageTracker:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return {
-                "indexed_activity_ids": set(data["indexed_activity_ids"]),
-                "tiles": data["tiles"],
-            }
-        except (json.JSONDecodeError, OSError, KeyError):
+            raw_tiles = data["tiles"]
+            if isinstance(raw_tiles, dict):
+                # Version 1: {"x,y": {...}} — convert instead of rebuilding.
+                tiles = []
+                for key in raw_tiles:
+                    x, y = key.split(",")
+                    tiles.append((int(x), int(y)))
+            else:
+                tiles = [(int(x), int(y)) for x, y in raw_tiles]
+            return _make_tile_index(data["indexed_activity_ids"], tiles)
+        except (json.JSONDecodeError, OSError, KeyError, ValueError, TypeError):
             logger.warning("Tile index cache at %s is missing/corrupt — will rebuild", path)
             return None
 
@@ -953,8 +991,9 @@ class CoverageTracker:
         concurrent reader never observes a torn/partial JSON file."""
         path = self._tile_index_path(zoom)
         payload = {
-            "indexed_activity_ids": sorted(index["indexed_activity_ids"]),
-            "tiles": index["tiles"],
+            "version": _TILE_INDEX_VERSION,
+            "indexed_activity_ids": sorted(index["indexed_activity_ids"], key=str),
+            "tiles": sorted(index["tiles"]),
             "computed_at": datetime.now(timezone.utc).isoformat(),
         }
         tmp_path = path.with_name(f"{path.name}.tmp{os.getpid()}")
@@ -1005,8 +1044,8 @@ class CoverageTracker:
             return lock
 
     def _build_or_update_tile_index(self, zoom: int) -> dict:
-        """Return {"indexed_activity_ids": set, "tiles": dict} for `zoom`,
-        the full set of tiles ever ridden at that zoom level, keyed "x,y".
+        """Return the tile index for `zoom` (see _make_tile_index): the set
+        of (tx, ty) tiles ridden by the activities currently in the cache.
 
         Replaces the old per-bbox rescan-from-scratch cache: every activity's
         polyline is decoded and folded into this index at most once (tracked
@@ -1028,14 +1067,17 @@ class CoverageTracker:
         any other path that touches activities.json without going through
         invalidate_caches().
 
+        Activities that have left the cache (deduplicated, deleted by Data
+        Cleanup) trigger a rebuild of this zoom, so they stop contributing
+        tiles (#659); the index keeps no per-tile activity list to subtract
+        from, and removals are rare.
+
         Guarded by a per-zoom lock (#558), not one lock shared across every
         zoom, so a cold rebuild at one zoom doesn't serialize reads/writes
-        at an already-warm zoom behind it. Updates are copy-on-write: when
-        new activities need folding in, this builds a *new* tiles dict (and
-        a new entry dict for any tile a new activity touches) instead of
-        mutating the previously-published one in place, then publishes the
-        result with a single `self._tile_index_cache[zoom] = index`
-        assignment — atomic under the GIL. A caller that grabbed a
+        at an already-warm zoom behind it. Updates are copy-on-write: a new
+        index (frozensets and a fresh bucket dict) is built and published
+        with a single `self._tile_index_cache[zoom] = index` assignment —
+        atomic under the GIL. A caller that grabbed a
         reference to the old `index` before this ran (e.g. get_tile_coverage(),
         which iterates index["tiles"] *after* this lock is released) keeps
         iterating a snapshot that's never mutated out from under it, no
@@ -1057,49 +1099,42 @@ class CoverageTracker:
         if index is None:
             index = self._load_tile_index_from_disk(zoom)
         if index is None:
-            index = {"indexed_activity_ids": set(), "tiles": {}}
+            index = _make_tile_index((), ())
 
         activities = self._load_activities()
         current_ids = {a.get("id") for a in activities if a.get("id") is not None}
+        # An empty load (missing/unreadable activities.json — _load_activities
+        # returns [] for both) is not "every activity was deleted": keep the
+        # index rather than wiping it.
+        removed_ids = index["indexed_activity_ids"] - current_ids if current_ids else frozenset()
+        if removed_ids:
+            logger.info(
+                "Tile index (zoom=%d): %d indexed activities left the cache — rebuilding",
+                zoom, len(removed_ids),
+            )
+            index = _make_tile_index((), ())
         new_ids = current_ids - index["indexed_activity_ids"]
 
         if new_ids:
             start = time.monotonic()
             decoded_count = 0
-            # Shallow copies: existing tile entries are shared objects
-            # with the previously-published index until this loop
-            # touches them, at which point a *new* entry dict/list is
-            # substituted in new_tiles rather than the shared one being
-            # mutated in place (see docstring above).
-            new_tiles = dict(index["tiles"])
-            new_indexed_ids = set(index["indexed_activity_ids"])
+            new_tiles = set(index["tiles"])
             for act in activities:
-                act_id = act.get("id")
-                if act_id not in new_ids:
+                if act.get("id") not in new_ids:
                     continue
                 coords = self._decode_activity_coords(act)
                 decoded_count += 1
                 if coords:
-                    act_date = act.get("start_date", "")
-                    for tx, ty in _activity_tiles(coords, zoom):
-                        key = f"{tx},{ty}"
-                        entry = new_tiles.get(key)
-                        if entry is None:
-                            new_tiles[key] = {"first_ridden": act_date, "activity_ids": [act_id]}
-                        elif act_id not in entry["activity_ids"]:
-                            new_tiles[key] = {
-                                "first_ridden": entry["first_ridden"],
-                                "activity_ids": entry["activity_ids"] + [act_id],
-                            }
-                new_indexed_ids.add(act_id)
+                    new_tiles.update(_activity_tiles(coords, zoom))
 
-            index = {"indexed_activity_ids": new_indexed_ids, "tiles": new_tiles}
+            index = _make_tile_index(index["indexed_activity_ids"] | new_ids, new_tiles)
 
             logger.info(
                 "Tile index (zoom=%d) updated: %d new activities decoded in %.2fs (total indexed=%d, tiles=%d)",
                 zoom, decoded_count, time.monotonic() - start,
                 len(index["indexed_activity_ids"]), len(index["tiles"]),
             )
+        if new_ids or removed_ids:
             self._write_tile_index_atomic(zoom, index)
 
         self._tile_index_cache[zoom] = index
@@ -1197,12 +1232,10 @@ class CoverageTracker:
         min_tx, min_ty = lat_lon_to_tile(north, west, zoom)
         max_tx, max_ty = lat_lon_to_tile(south, east, zoom)
 
-        visited: Dict[str, int] = {}
-        for key in index["tiles"]:
-            tx_str, ty_str = key.split(",")
-            tx, ty = int(tx_str), int(ty_str)
-            if min_tx <= tx <= max_tx and min_ty <= ty <= max_ty:
-                visited[key] = _TRIMMED_TILE_VALUE
+        visited: Dict[str, int] = {
+            f"{tx},{ty}": _TRIMMED_TILE_VALUE
+            for tx, ty in _tiles_in_range(index, min_tx, min_ty, max_tx, max_ty)
+        }
 
         total_tiles = (max_tx - min_tx + 1) * (max_ty - min_ty + 1)
 
@@ -1230,13 +1263,14 @@ class CoverageTracker:
         """
         zoom = zoom or self.zoom
         index = self._build_or_update_tile_index(zoom)
-        visited = {key: _TRIMMED_TILE_VALUE for key in index["tiles"]}
+        tiles = index["tiles"]
+        visited = {f"{tx},{ty}": _TRIMMED_TILE_VALUE for tx, ty in tiles}
 
         bounds = None
         total_in_bounds = len(visited)
-        if visited:
-            xs = [int(k.split(",")[0]) for k in visited]
-            ys = [int(k.split(",")[1]) for k in visited]
+        if tiles:
+            xs = [tx for tx, _ in tiles]
+            ys = [ty for _, ty in tiles]
             # Robust to outlier tiles (#556) — see _robust_tile_range.
             min_tx, max_tx = _robust_tile_range(xs)
             min_ty, max_ty = _robust_tile_range(ys)

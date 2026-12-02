@@ -13,6 +13,7 @@ import pytest
 import requests
 
 from src.coverage_tracker import (
+    _make_tile_index,
     CoverageTracker,
     TileCoverage,
     lat_lon_to_tile,
@@ -302,20 +303,14 @@ class TestGetTileCoverageAllOutlierBounds:
 
     def test_outlier_tile_does_not_balloon_bounds(self, tracker):
         zoom = TILE_ZOOM
-        tiles = {
-            f"{4825 + i},{6160 + i % 5}": {"first_ridden": "2026-01-01", "activity_ids": [1]}
-            for i in range(30)
-        }
+        tiles = {(4825 + i, 6160 + i % 5) for i in range(30)}
         outlier_key = "100,9000"  # a tile from the other side of the world
-        tiles[outlier_key] = {"first_ridden": "2026-02-01", "activity_ids": [2]}
+        tiles.add((100, 9000))
 
         # Seed the persisted tile index directly rather than synthesizing a
         # real cross-globe polyline — _build_or_update_tile_index() only
         # re-decodes activities whose id isn't already in indexed_activity_ids.
-        tracker._tile_index_cache[zoom] = {
-            "indexed_activity_ids": {1, 2},
-            "tiles": tiles,
-        }
+        tracker._tile_index_cache[zoom] = _make_tile_index({1, 2}, tiles)
         tracker._activities_cache = []
 
         result = tracker.get_tile_coverage_all(zoom=zoom)
@@ -331,14 +326,8 @@ class TestGetTileCoverageAllOutlierBounds:
     def test_no_outliers_bounds_unaffected(self, tracker):
         """A tight, outlier-free cluster gets the same bounds as before."""
         zoom = TILE_ZOOM
-        tiles = {
-            f"{4825 + i},{6160 + i % 5}": {"first_ridden": "2026-01-01", "activity_ids": [1]}
-            for i in range(30)
-        }
-        tracker._tile_index_cache[zoom] = {
-            "indexed_activity_ids": {1},
-            "tiles": tiles,
-        }
+        tiles = {(4825 + i, 6160 + i % 5) for i in range(30)}
+        tracker._tile_index_cache[zoom] = _make_tile_index({1}, tiles)
         tracker._activities_cache = []
 
         result = tracker.get_tile_coverage_all(zoom=zoom)
@@ -392,18 +381,19 @@ class TestTrimmedTileCoverageResponse:
         for value in result.visited.values():
             assert not isinstance(value, dict)
 
-    def test_internal_tile_index_retains_full_detail(self, tracker):
-        """The trim applies only to the response-building path — the
-        on-disk/in-memory tile index still needs first_ridden/activity_ids
-        for incremental updates and cross-activity dedup."""
+    def test_internal_tile_index_keeps_only_tiles(self, tracker):
+        """#659: the index is a set of (tx, ty) int tuples — the per-tile
+        first_ridden/activity_ids detail was unused (and first_ridden wrong)."""
         a1 = self._activity(1, [(40.7128, -74.0060), (40.7130, -74.0058)])
         tracker._activities_cache = [a1]
         tracker.get_tile_coverage_all()
         index = tracker._tile_index_cache[TILE_ZOOM]
         assert index["tiles"]
-        for meta in index["tiles"].values():
-            assert "first_ridden" in meta
-            assert "activity_ids" in meta
+        for tile in index["tiles"]:
+            assert isinstance(tile, tuple) and all(isinstance(v, int) for v in tile)
+        on_disk = json.loads(tracker._tile_index_path(TILE_ZOOM).read_text())
+        assert on_disk["version"] == 2
+        assert sorted(map(tuple, on_disk["tiles"])) == sorted(index["tiles"])
 
 
 # ── Yard ─────────────────────────────────────────────────────────
@@ -449,8 +439,8 @@ class TestYardIndependentOfViewport:
         t = CoverageTracker(config)
         t.cache_dir = tmp_path
         t._activities_cache = []
-        tiles = {k: {"first_ridden": "", "activity_ids": [1]} for k in _block(self.X0, self.Y0, 7, 7)}
-        t._tile_index_cache[TILE_ZOOM] = {"indexed_activity_ids": set(), "tiles": tiles}
+        tiles = {tuple(map(int, k.split(","))) for k in _block(self.X0, self.Y0, 7, 7)}
+        t._tile_index_cache[TILE_ZOOM] = _make_tile_index(set(), tiles)
         return t
 
     def _bbox(self, x0, y0, x1, y1):
@@ -480,12 +470,10 @@ class TestYardIndependentOfViewport:
             tracker.get_tile_coverage(bbox)
             tracker.get_tile_coverage(bbox)
             assert spy.call_count == 1
-            # Copy-on-write update: a new tiles dict means a new yard.
+            # Copy-on-write update: a new tiles set means a new yard.
             index = tracker._tile_index_cache[TILE_ZOOM]
-            tracker._tile_index_cache[TILE_ZOOM] = {
-                "indexed_activity_ids": set(),
-                "tiles": {k: v for k, v in index["tiles"].items() if k != f"{self.X0 + 3},{self.Y0 + 3}"},
-            }
+            tracker._tile_index_cache[TILE_ZOOM] = _make_tile_index(
+                set(), {t for t in index["tiles"] if t != (self.X0 + 3, self.Y0 + 3)})
             result = tracker.get_tile_coverage(bbox)
             assert spy.call_count == 2
         assert f"{self.X0 + 3},{self.Y0 + 3}" not in result.yard
@@ -529,11 +517,9 @@ class TestCoverageTracker:
         }]
         result = tracker.get_tile_coverage_all()
         assert result.visited_count >= 1
-        # Response values are trimmed (#579) — the underlying tile index
-        # still tracks which activities touched each tile.
         index = tracker._tile_index_cache[TILE_ZOOM]
-        for key, meta in index["tiles"].items():
-            assert 1 in meta["activity_ids"]
+        assert {f"{x},{y}" for x, y in index["tiles"]} == set(result.visited)
+        assert index["indexed_activity_ids"] == {1}
 
     def test_bounds_filter_excludes_outside(self, tracker):
         import polyline as codec
@@ -637,13 +623,58 @@ class TestCoverageTracker:
             {"id": 2, "polyline": encoded, "start_date": "2026-01-02", "type": "Ride"},
         ]
         result = tracker.get_tile_coverage_all()
-        assert result.visited_count >= 1
-        # Response values are trimmed (#579) — the underlying tile index
-        # still tracks which activities touched each tile.
-        index = tracker._tile_index_cache[TILE_ZOOM]
-        for meta in index["tiles"].values():
-            assert 1 in meta["activity_ids"]
-            assert 2 in meta["activity_ids"]
+        assert result.visited_count == 1
+        assert tracker._tile_index_cache[TILE_ZOOM]["indexed_activity_ids"] == {1, 2}
+
+    def test_removed_activity_drops_its_tiles(self, tracker):
+        """#659: the index used to only ever add, so a deduplicated or
+        Data-Cleanup-deleted activity kept its tiles until a manual clear."""
+        import polyline as codec
+        keep = {"id": 1, "polyline": codec.encode([(40.7128, -74.0060)]), "type": "Ride"}
+        gone = {"id": 2, "polyline": codec.encode([(41.5, -75.5), (41.501, -75.501)]), "type": "Ride"}
+        tracker._activities_cache = [keep, gone]
+        both = set(tracker.get_tile_coverage_all().visited)
+        tracker._activities_cache = [keep]
+        only_keep = set(tracker.get_tile_coverage_all().visited)
+        assert only_keep and only_keep < both
+        tracker._tile_index_cache.clear()          # and on disk too
+        assert set(tracker.get_tile_coverage_all().visited) == only_keep
+
+    def test_unreadable_activities_do_not_wipe_index(self, tracker):
+        import polyline as codec
+        tracker._activities_cache = [{"id": 1, "polyline": codec.encode([(40.7128, -74.0060)]), "type": "Ride"}]
+        before = tracker.get_tile_coverage_all().visited
+        tracker._activities_cache = []   # what _load_activities returns on a read error
+        assert tracker.get_tile_coverage_all().visited == before
+
+    def test_version_1_index_file_converted_without_rebuild(self, tracker):
+        tracker._tile_index_path(TILE_ZOOM).write_text(json.dumps({
+            "indexed_activity_ids": [7],
+            "tiles": {"4825,6160": {"first_ridden": "x", "activity_ids": [7]},
+                      "4826,6160": {"first_ridden": "x", "activity_ids": [7]}},
+        }))
+        tracker._activities_cache = [{"id": 7, "polyline": "", "type": "Ride"}]
+        with patch.object(tracker, "_decode_activity_coords") as decode:
+            result = tracker.get_tile_coverage_all()
+        decode.assert_not_called()
+        assert set(result.visited) == {"4825,6160", "4826,6160"}
+
+    def test_viewport_query_matches_full_scan(self, tracker):
+        """Bucketed lookup returns exactly what a scan of every tile would."""
+        import random
+        rng = random.Random(1)
+        tiles = {(rng.randrange(4700, 5000), rng.randrange(6000, 6300)) for _ in range(5000)}
+        tracker._tile_index_cache[TILE_ZOOM] = _make_tile_index(set(), tiles)
+        tracker._activities_cache = []
+        for _ in range(20):
+            x0, y0 = rng.randrange(4690, 4990), rng.randrange(5990, 6290)
+            x1, y1 = x0 + rng.randrange(0, 130), y0 + rng.randrange(0, 130)
+            s_, w, n, e = tile_to_bounds(x0, y0, TILE_ZOOM)
+            s2, w2, n2, e2 = tile_to_bounds(x1, y1, TILE_ZOOM)
+            eps = 1e-6
+            got = set(tracker.get_tile_coverage((s2 + eps, w + eps, n - eps, e2 - eps)).visited)
+            want = {f"{x},{y}" for x, y in tiles if x0 <= x <= x1 and y0 <= y <= y1}
+            assert got == want
 
     def test_missing_polyline_activity_skipped(self, tracker):
         tracker._activities_cache = [
@@ -837,7 +868,7 @@ class TestPerZoomLocking:
         index = tracker._build_or_update_tile_index(TILE_ZOOM)
         tiles_snapshot = index["tiles"]
         assert len(tiles_snapshot) >= 1
-        snapshot_keys_before = set(tiles_snapshot.keys())
+        snapshot_keys_before = set(tiles_snapshot)
 
         a2 = self._activity(2, [(41.0, -75.0), (41.001, -75.001)])
         tracker._activities_cache = [a1, a2]
@@ -853,7 +884,7 @@ class TestPerZoomLocking:
         t = th.Thread(target=rebuild)
         t.start()
         collected = []
-        for key, entry in tiles_snapshot.items():  # iterating the OLD dict
+        for key in tiles_snapshot:  # iterating the OLD set
             collected.append(key)
             time.sleep(0.001)  # widen the race window
         t.join(timeout=5)
@@ -862,28 +893,24 @@ class TestPerZoomLocking:
         # The old snapshot must be exactly as it was — never mutated by the
         # concurrent rebuild, which published a separate new dict instead.
         assert set(collected) == snapshot_keys_before
-        assert set(tiles_snapshot.keys()) == snapshot_keys_before
+        assert set(tiles_snapshot) == snapshot_keys_before
 
-    def test_new_activity_touching_existing_tile_does_not_mutate_old_entry(self, tracker):
-        """A new activity that crosses an already-indexed tile must produce
-        a *new* entry object rather than appending to the old one in place
-        — otherwise a reader holding the old published index would see the
-        new activity_id show up in an entry it already has a reference to."""
-        coords = [(40.7128, -74.0060)]
-        a1 = self._activity(1, coords)
+    def test_update_publishes_new_index_leaving_old_one_untouched(self, tracker):
+        """Copy-on-write: folding in a new activity publishes a new index
+        rather than mutating the one a reader may still hold."""
+        a1 = self._activity(1, [(40.7128, -74.0060)])
         tracker._activities_cache = [a1]
         first_index = tracker._build_or_update_tile_index(TILE_ZOOM)
-        old_entry = next(iter(first_index["tiles"].values()))
-        assert old_entry["activity_ids"] == [1]
+        first_tiles = set(first_index["tiles"])
 
-        a2 = self._activity(2, coords)  # same tile, new activity
+        a2 = self._activity(2, [(41.0, -75.0), (41.001, -75.001)])
         tracker._activities_cache = [a1, a2]
         second_index = tracker._build_or_update_tile_index(TILE_ZOOM)
-        new_entry = next(iter(second_index["tiles"].values()))
 
-        assert new_entry["activity_ids"] == [1, 2]
-        # The entry object held by the first snapshot is untouched.
-        assert old_entry["activity_ids"] == [1]
+        assert second_index is not first_index
+        assert set(first_index["tiles"]) == first_tiles
+        assert first_index["indexed_activity_ids"] == {1}
+        assert set(second_index["tiles"]) > first_tiles
 
 
 # ── stale-serving on lock contention (#563) ───────────────────────
