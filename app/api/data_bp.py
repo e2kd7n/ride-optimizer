@@ -23,6 +23,7 @@ from flask import Blueprint, current_app, jsonify, request
 from app.extensions import limiter
 from app.jobs import analysis_process
 from app.jobs.job_state import claim_job, job_started
+from src.data_fetcher import local_start_sort_key
 from src.secure_logger import SecureLogger
 from src.sport_types import ACTIVITY_CLASSES, activity_class
 
@@ -461,7 +462,8 @@ def get_cache_info():
     try:
         from app.api.activity_cache import load_cached_activities
         activities = load_cached_activities()
-        dates = sorted(a.start_date for a in activities if a.start_date)
+        # Ride-local starts, normalised so Strava and Garmin rows compare (#679).
+        dates = sorted(k for k in map(local_start_sort_key, activities) if k)
         stat = cache_path.stat()
         return jsonify({
             'status': 'ok',
@@ -497,7 +499,7 @@ def get_activities():
     period = request.args.get('period', 'all_time')
     sort = request.args.get('sort', 'date_desc')
     try:
-        limit = min(int(request.args.get('limit', 200)), 1000)
+        limit = max(1, min(int(request.args.get('limit', 200)), 1000))
         offset = max(int(request.args.get('offset', 0)), 0)
     except (ValueError, TypeError):
         limit, offset = 200, 0
@@ -547,11 +549,12 @@ def get_activities():
         activities = [a for a in activities if (a.sport_type or a.type) == sport_type]
 
     sort_key_map = {
-        'date_desc': (lambda a: a.start_date or '', True),
-        'date_asc': (lambda a: a.start_date or '', False),
-        'distance_desc': (lambda a: a.distance, True),
-        'speed_desc': (lambda a: a.average_speed, True),
-        'elevation_desc': (lambda a: a.total_elevation_gain, True),
+        'date_desc': (local_start_sort_key, True),
+        'date_asc': (local_start_sort_key, False),
+        # `or 0`: Garmin non-distance activities carry None (#679).
+        'distance_desc': (lambda a: a.distance or 0, True),
+        'speed_desc': (lambda a: a.average_speed or 0, True),
+        'elevation_desc': (lambda a: a.total_elevation_gain or 0, True),
     }
     key_fn, reverse = sort_key_map.get(sort, sort_key_map['date_desc'])
     activities.sort(key=key_fn, reverse=reverse)
@@ -564,11 +567,11 @@ def get_activities():
             'id': a.id,
             'name': a.name,
             'sport_type': a.sport_type or a.type,
-            'date': (a.start_date or '')[:10],
-            'distance_mi': round(_meters_to_miles(a.distance), 1),
-            'time_h': round(_seconds_to_hours(a.moving_time), 1),
-            'elevation_ft': round(_meters_to_feet(a.total_elevation_gain)),
-            'speed_mph': round(_ms_to_mph(a.average_speed), 1),
+            'date': local_start_sort_key(a)[:10],
+            'distance_mi': round(_meters_to_miles(a.distance or 0), 1),
+            'time_h': round(_seconds_to_hours(a.moving_time or 0), 1),
+            'elevation_ft': round(_meters_to_feet(a.total_elevation_gain or 0)),
+            'speed_mph': round(_ms_to_mph(a.average_speed or 0), 1),
             'gear_id': a.gear_id,
             'gear_name': gear_names.get(a.gear_id, '') if a.gear_id else '',
             'gear_type': gear_types.get(a.gear_id, '') if a.gear_id else '',

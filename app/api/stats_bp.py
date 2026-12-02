@@ -371,10 +371,12 @@ def get_calendar_stats():
     try:
         year = int(request.args.get('year'))
         month = int(request.args.get('month'))
-        if not (1 <= month <= 12):
+        # calendar.monthrange raises for year 0 (#679).
+        if not (1 <= month <= 12) or not (1 <= year <= 9999):
             raise ValueError
     except (TypeError, ValueError):
-        return jsonify({'status': 'error', 'message': 'year and month query params are required (month 1-12)'}), 400
+        return jsonify({'status': 'error',
+                        'message': 'year (1-9999) and month (1-12) query params are required'}), 400
 
     cached = _load_activities_for_stats()
     month_pool = _filter_by_activity_class(cached, _activity_class_arg())

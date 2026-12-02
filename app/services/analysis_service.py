@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 
-from src.data_fetcher import StravaDataFetcher, Activity
+from src.data_fetcher import StravaDataFetcher, Activity, local_start_sort_key
 from src.route_analyzer import RouteAnalyzer, RouteGroup
 from src.long_ride_analyzer import LongRideAnalyzer, LongRide
 from src.location_finder import LocationFinder, Location
@@ -779,7 +779,7 @@ class AnalysisService:
         results = []
         for norm_name, rides in sorted(name_groups.items(),
                                         key=lambda x: len(x[1]), reverse=True):
-            rides.sort(key=lambda a: a.start_date or '', reverse=True)
+            rides.sort(key=local_start_sort_key, reverse=True)
             latest = rides[0]
             avg_duration = sum(a.moving_time for a in rides) / len(rides)
             avg_distance = sum(a.distance for a in rides) / len(rides)

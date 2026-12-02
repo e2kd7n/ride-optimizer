@@ -25,7 +25,7 @@ import numpy as np
 from geopy.distance import geodesic
 import polyline
 
-from .data_fetcher import Activity
+from .data_fetcher import Activity, local_start_sort_key
 from .json_storage import secure_chmod
 from .route_comparison import (
     COVERAGE_RADIUS_M, LONG_RIDE_DENSE_STEP_M, LONG_RIDE_SAMPLE_STEP_M,
@@ -435,7 +435,7 @@ class LongRideAnalyzer:
     def _make_long_ride(self, representative: Activity, coords: np.ndarray,
                         members: List[Activity], track: PreparedTrack) -> LongRide:
         """One LongRide for a group, described by its representative ride."""
-        by_date = sorted(members, key=lambda a: (a.start_date or '', a.id), reverse=True)
+        by_date = sorted(members, key=lambda a: (local_start_sort_key(a), a.id), reverse=True)
         if representative.start_latlng and representative.end_latlng:
             is_loop = geodesic(representative.start_latlng,
                                representative.end_latlng).meters < LOOP_RADIUS_M

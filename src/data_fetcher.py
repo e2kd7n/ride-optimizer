@@ -145,7 +145,10 @@ class Activity:
             name=ga.get('activityName', 'Garmin Activity'),
             type=broad_type,
             sport_type=sport_type,
-            start_date=ga.get('startTimeLocal'),
+            # start_date is UTC everywhere (as Strava's is); Garmin's list
+            # payload carries it as startTimeGMT. Only fall back to local
+            # time when that's missing (#679).
+            start_date=_garmin_utc_iso(ga.get('startTimeGMT')) or ga.get('startTimeLocal'),
             start_date_local=ga.get('startTimeLocal'),
             distance=ga.get('distance', 0.0),
             moving_time=int(ga.get('movingDuration') or ga.get('duration') or 0),
@@ -211,6 +214,41 @@ def _parse_activity_start(activity: Activity) -> Optional[datetime]:
         except ValueError:
             return None
     return dt.replace(tzinfo=None)
+
+
+def _garmin_utc_iso(value: Optional[str]) -> Optional[str]:
+    """Garmin's 'YYYY-MM-DD HH:MM:SS' GMT time as Strava-style UTC ISO
+    ('YYYY-MM-DDTHH:MM:SSZ'), or None if it's missing/unparseable."""
+    if not value:
+        return None
+    try:
+        dt = datetime.strptime(str(value).strip()[:19], '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        try:
+            dt = datetime.fromisoformat(str(value).replace('Z', '+00:00')).replace(tzinfo=None)
+        except ValueError:
+            return None
+    return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def local_start_sort_key(activity) -> str:
+    """Sortable ride-local start, 'YYYY-MM-DDTHH:MM:SS' ('' if unknown).
+
+    Sorting on the raw start_date strings mixed Strava's UTC
+    '2026-07-01T23:00:00Z' with Garmin's local '2026-07-01 18:00:00' (a
+    space sorts before 'T'), so Garmin rides landed out of order (#679).
+    The ride-local start is present for both sources.
+    """
+    value = getattr(activity, 'start_date_local', None) or getattr(activity, 'start_date', None) or ''
+    return value.replace(' ', 'T', 1).rstrip('Z')[:19]
+
+
+def _cache_key(activity) -> tuple:
+    """Identity of an activity in the cache: (source, id). Strava and Garmin
+    mint IDs independently in overlapping ranges, so the ID alone could let
+    a Garmin ride silently replace a Strava one (#679). Activities cached
+    before `source` existed are all Strava."""
+    return (getattr(activity, 'source', None) or 'strava', activity.id)
 
 
 def _within_ratio(a: float, b: float, tolerance: float) -> bool:
@@ -483,7 +521,7 @@ class StravaDataFetcher:
                     stats['previous_total'] = len(existing_activities)
                     logger.info(f"Loaded {len(existing_activities)} existing activities from cache")
 
-                    existing_by_id = {act.id: act for act in existing_activities}
+                    existing_by_id = {_cache_key(act): act for act in existing_activities}
 
                     # Add new activities, replacing any duplicates. A cross-source
                     # duplicate (same physical ride ingested from a different
@@ -492,9 +530,9 @@ class StravaDataFetcher:
                     # always looks "new" by ID alone — catch it via a fuzzy
                     # time/distance/moving-time match before adding it (#557).
                     for act in activities:
-                        if act.id in existing_by_id:
+                        if _cache_key(act) in existing_by_id:
                             stats['updated'] += 1
-                            existing_by_id[act.id] = act
+                            existing_by_id[_cache_key(act)] = act
                             continue
 
                         duplicate_of = find_cross_source_duplicate(act, existing_by_id)
@@ -508,10 +546,10 @@ class StravaDataFetcher:
                             continue
 
                         stats['new'] += 1
-                        existing_by_id[act.id] = act
+                        existing_by_id[_cache_key(act)] = act
 
                     merged_activities = list(existing_by_id.values())
-                    merged_activities.sort(key=lambda x: x.start_date or "", reverse=True)
+                    merged_activities.sort(key=local_start_sort_key, reverse=True)
 
                     stats['total'] = len(merged_activities)
 
@@ -555,7 +593,7 @@ class StravaDataFetcher:
                 print("="*70)
                 print(f"Total activities cached: {stats['total']}")
                 print("="*70 + "\n")
-                final_activities = activities
+                final_activities = sorted(activities, key=local_start_sort_key, reverse=True)
 
             return {
                 'timestamp': datetime.now().isoformat(),
@@ -832,7 +870,10 @@ class StravaDataFetcher:
         if cache_data is None:
             return {'updated': 0, 'skipped': 0, 'total_cached': 0}
 
-        by_id: Dict[int, dict] = {a['id']: a for a in cache_data.get('activities', [])}
+        # Strava gear for Strava rows only: a Garmin activity can share the
+        # numeric id (#679).
+        by_id: Dict[int, dict] = {a['id']: a for a in cache_data.get('activities', [])
+                                  if (a.get('source') or 'strava') == 'strava'}
         missing_ids = {aid for aid, a in by_id.items() if not a.get('gear_id')}
 
         if not missing_ids:
@@ -878,6 +919,8 @@ class StravaDataFetcher:
             if not current:
                 return current
             for act in current.get('activities', []):
+                if (act.get('source') or 'strava') != 'strava':
+                    continue
                 gid = gear_updates.get(act.get('id'))
                 if gid and not act.get('gear_id'):
                     act['gear_id'] = gid
