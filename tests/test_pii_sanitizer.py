@@ -89,6 +89,25 @@ class TestAddressSanitization:
         assert "Chicago, IL" in result
         assert "123 Main Street" not in result
     
+    @pytest.mark.parametrize('text', [
+        '123 Main street',
+        '45 North Lake Shore Dr.',
+        '9 Elm ave and more',
+        '77 Oak Park Blvd',
+    ])
+    def test_street_type_case_insensitive(self, text):
+        assert '[STREET]' in sanitize_address(text)
+
+    @pytest.mark.parametrize('text', [
+        'did 3 laps way too fast',
+        'booked 2 hard court sessions',
+        'rode 10 miles st paul style',
+        'Fetched 200 new activities',
+    ])
+    def test_lowercase_prose_left_alone(self, text):
+        """#688: IGNORECASE let [A-Z][a-z]+ match any word."""
+        assert sanitize_address(text) == text
+
     def test_sanitize_avenue(self):
         """Test avenue address."""
         text = "456 Oak Avenue"

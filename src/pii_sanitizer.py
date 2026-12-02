@@ -73,17 +73,21 @@ def sanitize_address(text: str) -> str:
     # both ends matter: without the trailing \b the street type matched word
     # *prefixes*, so "100 Mile Strava" became "[STREET]rava" and "2 Laps Plus"
     # became "[STREET]us" (#621).
-    street_types = r'(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir)'
-    street_patterns = [
-        rf'\b\d+\s+[A-Z][a-z]+\s+[A-Z][a-z]+\s+{street_types}\b\.?',
-        rf'\b\d+\s+[A-Z][a-z]+\s+{street_types}\b\.?',
-    ]
-    
+    # Only the street type is case-insensitive ("123 Main street"); the name
+    # words must be capitalised. With the whole pattern IGNORECASE,
+    # [A-Z][a-z]+ matched any word, so prose like "3 laps way too fast" in a
+    # log line became "[STREET] too fast" (#688).
     result = text
-    for pattern in street_patterns:
-        result = re.sub(pattern, '[STREET]', result, flags=re.IGNORECASE)
-    
+    for pattern in _STREET_PATTERNS:
+        result = pattern.sub('[STREET]', result)
     return result
+
+
+_STREET_TYPES = r'(?i:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct|Place|Pl|Circle|Cir)'
+# One to three capitalised name words ("Oak", "North Lake Shore").
+_STREET_PATTERNS = [
+    re.compile(rf'\b\d+\s+(?:[A-Z][a-z]+\s+){{1,3}}{_STREET_TYPES}\b\.?'),
+]
 
 
 def sanitize_user_id(user_id: Any) -> str:
