@@ -10,7 +10,9 @@ Routes:
   POST /api/setup/verify
 """
 
+import hashlib
 import os
+import threading
 import time
 from urllib.parse import quote
 
@@ -30,6 +32,25 @@ bp = Blueprint('strava', __name__, url_prefix='/api')
 # Strava OAuth
 # ---------------------------------------------------------------------------
 
+# #680: a failed refresh (e.g. the Strava app is inactive) is remembered for a
+# few minutes, keyed on the refresh token it was tried with, so every Settings
+# page load doesn't repeat a 15 s network call. Reconnecting changes the
+# refresh token and so clears it. The lock keeps concurrent polls from
+# refreshing (and rotating the token) twice.
+_REFRESH_FAILURE_TTL_S = 300
+_refresh_lock = threading.Lock()
+_last_refresh_failure = {'token_hash': None, 'at': 0.0}
+
+
+def _token_hash(refresh_token) -> str:
+    return hashlib.sha256(str(refresh_token).encode()).hexdigest()
+
+
+def _refresh_failed_recently(refresh_token) -> bool:
+    return (_last_refresh_failure['token_hash'] == _token_hash(refresh_token)
+            and time.monotonic() - _last_refresh_failure['at'] < _REFRESH_FAILURE_TTL_S)
+
+
 @bp.route('/strava/status')
 def strava_status():
     storage = SecureTokenStorage('config/credentials.json')
@@ -43,6 +64,21 @@ def strava_status():
         return jsonify({'connected': False, 'reason': 'auth_expired'})
 
     if tokens.get('expires_at', 0) < time.time():
+        if _refresh_failed_recently(tokens.get('refresh_token')):
+            return jsonify({'connected': False, 'reason': 'refresh_failed'})
+        with _refresh_lock:
+            return _refresh_for_status(storage, auth_expires_at)
+
+    return jsonify({'connected': True, 'expires_at': tokens['expires_at'], 'auth_expires_at': auth_expires_at})
+
+
+def _refresh_for_status(storage, auth_expires_at):
+    """Refresh an expired access token for strava_status (caller holds _refresh_lock)."""
+    # Another poll may have refreshed (or failed) while this one waited.
+    tokens = storage.load_tokens() or {}
+    if tokens.get('expires_at', 0) < time.time():
+        if _refresh_failed_recently(tokens.get('refresh_token')):
+            return jsonify({'connected': False, 'reason': 'refresh_failed'})
         try:
             import requests as http_req
             _env = read_env()
@@ -61,6 +97,8 @@ def strava_status():
             storage.save_tokens(tokens)
         except Exception as e:
             logger.warning(f"Strava token refresh failed in status check: {e}")
+            _last_refresh_failure.update(token_hash=_token_hash(tokens.get('refresh_token')),
+                                         at=time.monotonic())
             return jsonify({'connected': False, 'reason': 'refresh_failed'})
 
     return jsonify({'connected': True, 'expires_at': tokens['expires_at'], 'auth_expires_at': auth_expires_at})
