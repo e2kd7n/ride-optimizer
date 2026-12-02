@@ -234,21 +234,20 @@
         const mapContainer = document.getElementById('commute-map-container');
         
         try {
-            const response = await fetch('/api/commute/map');
-            
-            if (response.ok) {
-                let mapHtml = await response.text();
+            // The blob document below inherits this page's CSP, which only
+            // allows inline scripts/styles carrying this request's nonce
+            // (window.__cspNonce, stashed by a nonced <script> in index.html
+            // — see app/factory.py's CSP header comment). The server stamps
+            // it onto the Folium map's real <script>/<style> tags with an
+            // HTML tokenizer (#681); rewriting the HTML here with a regex
+            // would also have nonced any "<script" text inside it.
+            const mapUrl = window.__cspNonce
+                ? `/api/commute/map?nonce=${encodeURIComponent(window.__cspNonce)}`
+                : '/api/commute/map';
+            const response = await fetch(mapUrl);
 
-                // The blob document below inherits this page's CSP, which
-                // only allows inline scripts/styles carrying this request's
-                // nonce (window.__cspNonce, stashed by a nonced <script> in
-                // index.html — see app/factory.py's CSP header comment).
-                // Folium's map HTML has its own inline <script> and <style>
-                // tags with no nonce, so stamp one on before handing it off
-                // (#475 follow-up — style-src dropped 'unsafe-inline' too).
-                if (window.__cspNonce) {
-                    mapHtml = mapHtml.replace(/<(script|style)(?![^>]*\bnonce=)/g, `<$1 nonce="${window.__cspNonce}"`);
-                }
+            if (response.ok) {
+                const mapHtml = await response.text();
 
                 // Create a blob URL for the map HTML
                 const blob = new Blob([mapHtml], { type: 'text/html' });

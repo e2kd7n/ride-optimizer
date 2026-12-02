@@ -275,9 +275,10 @@ def _register_after_request(app: Flask) -> None:
             # iframe below) — not used anywhere else. The 'nonce-...' value
             # is this request's g.csp_nonce (see before_request above):
             # index.html embeds one small nonced <script> that stashes the
-            # nonce on window, and commute.js copies it onto every <script>
-            # AND <style> tag in the Folium HTML it fetches (plus its own
-            # error-page <style> block) before building the blob: iframe —
+            # nonce on window; commute.js passes it to /api/commute/map, which
+            # stamps it onto every real <script> AND <style> tag in the Folium
+            # HTML (#681; commute.js also nonces its own error-page <style>
+            # block) before commute.js builds the blob: iframe —
             # the blob document inherits index.html's CSP (same nonce, same
             # request), so those tags validate without reopening
             # 'unsafe-inline' for the whole app.

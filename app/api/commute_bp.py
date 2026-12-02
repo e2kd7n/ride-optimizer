@@ -12,6 +12,7 @@ from typing import Dict, Any
 
 from flask import Blueprint, current_app, jsonify, request
 
+from src.folium_text import is_valid_nonce, stamp_csp_nonce
 from src.secure_logger import SecureLogger
 from src.weather_fetcher import WindImpactCalculator
 from app.extensions import limiter
@@ -509,6 +510,13 @@ def get_commute_map():
         )
 
         if map_html:
+            # commute.js loads this into a blob: iframe that inherits the
+            # embedding page's CSP, so it sends that page's nonce; stamp it
+            # here on the real <script>/<style> tags (#681). Without a valid
+            # one the inline map code stays blocked by CSP.
+            nonce = request.args.get('nonce')
+            if is_valid_nonce(nonce):
+                map_html = stamp_csp_nonce(map_html, nonce)
             return map_html, 200, {'Content-Type': 'text/html'}
         else:
             return jsonify({'status': 'error', 'message': 'Failed to generate map'}), 500
