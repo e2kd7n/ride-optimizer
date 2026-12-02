@@ -111,12 +111,15 @@ let _coverageIsCorridor = false;
 // re-fetching boxes whose bounds haven't moved. Cleared on an explicit
 // "clear cache" action (server-side invalidation already implies these are
 // stale); a full page reload also clears it since it's in-memory only.
-let _corridorCoverageCache = new Map();
+// Capped (#661): keys are exact box coordinates, so a long session kept
+// adding entries, each a full `visited` dict.
+const CORRIDOR_CACHE_MAX_ENTRIES = 30;
+let _corridorCoverageCache = new window.ExploreRefine.LruMap(CORRIDOR_CACHE_MAX_ENTRIES);
 // Roadless (water) responses for a whole box set, keyed by zoom + every
 // box's bounds. Since #604 the box set goes out as one request, so this
 // caches the whole set rather than per box (the server caches water per
 // snapped grid cell, which is where the per-box reuse happens now).
-let _corridorRoadlessCache = new Map();
+let _corridorRoadlessCache = new window.ExploreRefine.LruMap(CORRIDOR_CACHE_MAX_ENTRIES);
 
 // #604 — the in-flight roadless (water) lookup for the current
 // loadCoverage(), or null once it has resolved. Generate waits on it for up
@@ -1627,7 +1630,16 @@ const TILE_GRID_STYLES = {
  * In "both" mode the squadrat (primary) grid is drawn underneath, mostly as
  * outline, and the squadratinho (secondary) grid is drawn filled on top.
  */
+// Signature of what renderTiles() last drew (#661): a pan that loads the
+// same tiles no longer tears down and rebuilds thousands of rectangles.
+let _renderedTilesSignature = null;
+
 function renderTiles(primary, secondary) {
+    const signature = window.ExploreRefine.coverageSignature(primary) + '|' +
+        (secondary ? window.ExploreRefine.coverageSignature(secondary) : '-');
+    if (signature === _renderedTilesSignature) return;
+    _renderedTilesSignature = signature;
+
     tileLayer.clearLayers();
     tileLayerSecondary.clearLayers();
 
@@ -3182,6 +3194,7 @@ async function clearCache() {
         _corridorCoverageCache.clear();
         _corridorRoadlessCache.clear();
         _renderedCoverageKey = null; // force a real re-fetch below
+        _renderedTilesSignature = null; // and a real redraw
         if (typeof showToast === 'function') showToast('Coverage cache cleared', 'info');
         loadCoverage();
     } catch (e) {

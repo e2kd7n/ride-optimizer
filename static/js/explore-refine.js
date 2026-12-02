@@ -1110,7 +1110,54 @@
         return segs;
     }
 
+    /**
+     * Map with a size cap that evicts the least recently used entry (#661).
+     * get() counts as a use. Explore's per-box coverage/roadless caches are
+     * keyed by exact box coordinates, so every pin move added an entry
+     * holding a whole `visited` dict (MBs at z17) until the tab was evicted.
+     */
+    class LruMap extends Map {
+        constructor(maxEntries) {
+            super();
+            this.maxEntries = maxEntries;
+        }
+        get(key) {
+            if (!super.has(key)) return undefined;
+            const value = super.get(key);
+            super.delete(key);
+            super.set(key, value);
+            return value;
+        }
+        set(key, value) {
+            if (super.has(key)) super.delete(key);
+            super.set(key, value);
+            while (this.size > this.maxEntries) super.delete(this.keys().next().value);
+            return this;
+        }
+    }
+
+    /** Cheap signature of a coverage response's tiles: zoom, count, an FNV-1a
+     *  hash of the keys in order, and the yard size. Equal signatures mean the
+     *  same tiles to draw, so the grid needn't be rebuilt (#661). */
+    function coverageSignature(coverage) {
+        if (!coverage || !coverage.visited || typeof coverage.visited !== 'object') return 'none';
+        let h = 0x811c9dc5;
+        let n = 0;
+        for (const key in coverage.visited) {
+            for (let i = 0; i < key.length; i++) {
+                h ^= key.charCodeAt(i);
+                h = Math.imul(h, 0x01000193);
+            }
+            h ^= 0x3b;  // key separator
+            h = Math.imul(h, 0x01000193);
+            n++;
+        }
+        const yard = Array.isArray(coverage.yard) ? coverage.yard.length : 0;
+        return `${coverage.zoom || 14}:${n}:${(h >>> 0).toString(16)}:${yard}`;
+    }
+
     const api = {
+        LruMap, coverageSignature,
         haversineKm, pathKm, latLonToTile, tileBounds, tileSideKm, buildRoadlessLookup, makeGrid,
         densify, tilesTouched, newTilesCrossed, countNewTiles,
         findPickups, findRowPickups, clusterSweepTargets, budgetSweepBatch, insertSweepTargets, waypointRouteIndices, insertPickups, cheapestInsertion, chooseDropIndex,
