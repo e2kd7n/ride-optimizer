@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <script src="/js/theme-init.js"></script>
+    <script src="{{ asset_url('/js/theme-init.js') }}"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Settings - Ride Optimizer</title>
 
@@ -13,10 +13,10 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
 
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="/css/main.css">
+    <link rel="stylesheet" href="{{ asset_url('/css/main.css') }}">
 
     <!-- Page-specific styles (#368/#376 design-review restructure) -->
-    <link rel="stylesheet" href="/css/pages/settings.css">
+    <link rel="stylesheet" href="{{ asset_url('/css/pages/settings.css') }}">
 </head>
 <body>
     <!-- Skip Links for Accessibility -->
@@ -831,11 +831,11 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
 
     <!-- Custom JavaScript -->
-    <script src="/js/common.js"></script>
-    <script src="/js/help-modal.js"></script>
-    <script src="/js/accessibility.js"></script>
-    <script src="/js/api-client.js"></script>
-    <script src="/js/settings.js"></script>
-    <script src="/js/mobile.js"></script>
+    <script src="{{ asset_url('/js/common.js') }}"></script>
+    <script src="{{ asset_url('/js/help-modal.js') }}"></script>
+    <script src="{{ asset_url('/js/accessibility.js') }}"></script>
+    <script src="{{ asset_url('/js/api-client.js') }}"></script>
+    <script src="{{ asset_url('/js/settings.js') }}"></script>
+    <script src="{{ asset_url('/js/mobile.js') }}"></script>
 </body>
 </html>

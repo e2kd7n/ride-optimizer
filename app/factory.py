@@ -129,8 +129,34 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
     # --- security headers ---
     _register_after_request(app)
+    _register_static_caching(app)
 
     return app
+
+
+def _register_static_caching(app: Flask) -> None:
+    """Content-hash asset versioning and long-lived caching (#660).
+
+    Templates write {{ asset_url('/js/x.js') }} → /js/x.js?v=<hash>. A static
+    response whose ?v= matches the file's *current* hash is cacheable for a
+    year; anything else (unversioned, stale or hand-written ?v=N) keeps
+    Flask's revalidate-on-use default, so no copy can get pinned.
+    """
+    from flask import request as _req
+    from app import assets
+
+    static_dir = os.path.join(os.path.dirname(app.root_path), 'static')
+    app.jinja_env.globals['asset_url'] = lambda p: assets.asset_url(static_dir, p)
+
+    @app.after_request
+    def _cache_versioned_assets(response):
+        if (_req.endpoint in ('static', 'serve_static') and response.status_code == 200
+                and assets.is_current_version(static_dir, _req.path, _req.args.get('v'))):
+            response.cache_control.no_cache = None
+            response.cache_control.public = True
+            response.cache_control.max_age = assets.IMMUTABLE_MAX_AGE
+            response.cache_control.immutable = True
+        return response
 
 
 def _register_blueprints(app: Flask) -> None:
@@ -198,7 +224,10 @@ def _register_blueprints(app: Flask) -> None:
         return render_template('cleanup.html', active_page='cleanup')
 
     # Everything else (JS/CSS/images, and the remaining standalone static
-    # pages: setup.html, commute.html) is served as a plain static file.
+    # pages: setup.html, commute.html) is served as a plain static file —
+    # by Flask's own 'static' endpoint (static_url_path=''), which is
+    # registered first; this route is the fallback. Cache lifetimes for both
+    # are set in _register_static_caching (#660).
     @app.route('/<path:path>')
     def serve_static(path):
         return send_from_directory('../static', path)

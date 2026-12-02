@@ -2,15 +2,15 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <script src="/js/theme-init.js"></script>
+    <script src="{{ asset_url('/js/theme-init.js') }}"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Explore - Ride Optimizer</title>
     <link rel="icon" type="image/svg+xml" href="/img/favicon.svg">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-9ndCyUaIbzAi2FUVXJi0CjmCapSmO7SnpJef0486qhLnuZ2cdeRhO02iuK6FUUVM" crossorigin="anonymous">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" integrity="sha384-l4UPAMHGzl7zwogLW4nOwaU2XTk6oiM1jhCRQstZEndoIiA2I5bg6fST3wzBSRBD" crossorigin="anonymous">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
-    <link rel="stylesheet" href="/css/main.css">
-    <link rel="stylesheet" href="/css/pages/explore.css">
+    <link rel="stylesheet" href="{{ asset_url('/css/main.css') }}">
+    <link rel="stylesheet" href="{{ asset_url('/css/pages/explore.css') }}">
 </head>
 <body>
     <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -256,11 +256,11 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js" integrity="sha384-geWF76RCwLtnZ8qwWowPQNguL3RmwHVBC9FhGdlKrxdiJJigb/j/68SIy3Te4Bkz" crossorigin="anonymous"></script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
-    <script src="/js/common.js"></script>
-    <script src="/js/api-client.js?v=8"></script>
-    <script src="/js/explore-refine.js?v=7"></script>
-    <script src="/js/explore.js?v=15"></script>
-    <script src="/js/mobile.js"></script>
+    <script src="{{ asset_url('/js/common.js') }}"></script>
+    <script src="{{ asset_url('/js/api-client.js') }}"></script>
+    <script src="{{ asset_url('/js/explore-refine.js') }}"></script>
+    <script src="{{ asset_url('/js/explore.js') }}"></script>
+    <script src="{{ asset_url('/js/mobile.js') }}"></script>
 
     {% include "partials/bottom_nav.html" %}
 </body>
