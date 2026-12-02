@@ -17,7 +17,7 @@ from pathlib import Path
 import hashlib
 
 from src.secure_logger import SecureLogger
-from src.json_storage import secure_chmod
+from src.json_storage import JSONStorage
 
 logger = SecureLogger(__name__)
 
@@ -105,6 +105,13 @@ class WeatherFetcher:
             self.aqi_cache_file = Path(aqi_cache_file)
             self.aqi_cache_file.parent.mkdir(parents=True, exist_ok=True)
 
+        # #666: one lock guards all three cache dicts (lookups prune expired
+        # entries while other request threads insert), and saves go through
+        # JSONStorage — atomic temp+rename, cross-process locked (the
+        # weather_refresh cron writes the same files), 0600.
+        self._cache_lock = threading.RLock()
+        self._storage = JSONStorage(str(self.cache_file.parent))
+
         # Load cache from file
         self.cache = self._load_cache()
         logger.info(f"Loaded {len(self.cache)} weather cache entries from {self.cache_file}")
@@ -171,23 +178,32 @@ class WeatherFetcher:
     def _save_cache(self):
         """Save weather cache to JSON file."""
         try:
-            # Convert tuple keys to strings and datetime to ISO format
-            cache_data = {}
-            for (lat, lon), entry in self.cache.items():
-                key_str = f"{lat},{lon}"
-                cache_data[key_str] = {
-                    'data': entry['data'],
-                    'timestamp': entry['timestamp'].isoformat()
+            # Snapshot under the lock: iterating while another thread inserts
+            # raised RuntimeError and the save was silently lost (#666).
+            with self._cache_lock:
+                cache_data = {
+                    f"{lat},{lon}": {
+                        'data': entry['data'],
+                        'timestamp': entry['timestamp'].isoformat(),
+                    }
+                    for (lat, lon), entry in self.cache.items()
                 }
-            
-            with open(self.cache_file, 'w') as f:
-                json.dump(cache_data, f, indent=2)
-            secure_chmod(self.cache_file)
+
+            if not self._write_cache_file(self.cache_file, cache_data):
+                return
 
             logger.debug(f"Saved {len(cache_data)} entries to cache file")
             
         except Exception as e:
             logger.error(f"Error saving cache file: {e}")
+
+    def _write_cache_file(self, path: Path, data: Dict) -> bool:
+        """Atomic, cross-process-locked 0600 write (JSONStorage)."""
+        if path.parent.resolve() == self._storage.data_dir:
+            storage = self._storage
+        else:
+            storage = JSONStorage(str(path.parent))
+        return storage.write(path.name, data)
 
     def _evict_oldest_if_needed(self) -> None:
         """
@@ -219,29 +235,30 @@ class WeatherFetcher:
             Cached weather data or None if not found or expired
         """
         now = datetime.now()
-        
-        for cache_key, cache_entry in list(self.cache.items()):
-            cache_lat, cache_lon = cache_key
-            
-            # Check if cache entry has expired
-            cache_age = now - cache_entry['timestamp']
-            if cache_age > timedelta(hours=self.cache_duration_hours):
-                # Remove expired entry
-                del self.cache[cache_key]
-                logger.debug(f"Removed expired weather cache for ({cache_lat:.4f}, {cache_lon:.4f}) "
-                           f"- age: {cache_age.total_seconds()/3600:.1f} hours")
-                continue
-            
-            # Check if location is within cache radius
-            distance_km = geodesic((lat, lon), (cache_lat, cache_lon)).km
-            if distance_km <= self.cache_radius_km:
-                cache_age_min = cache_age.total_seconds() / 60
-                logger.debug(f"Using cached weather from ({cache_lat:.4f}, {cache_lon:.4f}) "
-                           f"for ({lat:.4f}, {lon:.4f}) - {distance_km:.2f}km away, "
-                           f"{cache_age_min:.1f} min old")
-                return cache_entry['data']
 
-        return None
+        with self._cache_lock:
+            for cache_key, cache_entry in list(self.cache.items()):
+                cache_lat, cache_lon = cache_key
+            
+                # Check if cache entry has expired
+                cache_age = now - cache_entry['timestamp']
+                if cache_age > timedelta(hours=self.cache_duration_hours):
+                    # Remove expired entry
+                    self.cache.pop(cache_key, None)
+                    logger.debug(f"Removed expired weather cache for ({cache_lat:.4f}, {cache_lon:.4f}) "
+                               f"- age: {cache_age.total_seconds()/3600:.1f} hours")
+                    continue
+            
+                # Check if location is within cache radius
+                distance_km = geodesic((lat, lon), (cache_lat, cache_lon)).km
+                if distance_km <= self.cache_radius_km:
+                    cache_age_min = cache_age.total_seconds() / 60
+                    logger.debug(f"Using cached weather from ({cache_lat:.4f}, {cache_lon:.4f}) "
+                               f"for ({lat:.4f}, {lon:.4f}) - {distance_km:.2f}km away, "
+                               f"{cache_age_min:.1f} min old")
+                    return cache_entry['data']
+
+            return None
 
     def _load_forecast_cache(self) -> Dict:
         """Load the daily-forecast cache from JSON file (parallel to _load_cache)."""
@@ -272,18 +289,20 @@ class WeatherFetcher:
     def _save_forecast_cache(self):
         """Save the daily-forecast cache to JSON file (parallel to _save_cache)."""
         try:
-            cache_data = {}
-            for (lat, lon), entry in self.forecast_cache.items():
-                key_str = f"{lat},{lon}"
-                cache_data[key_str] = {
-                    'data': entry['data'],
-                    'days': entry['days'],
-                    'timestamp': entry['timestamp'].isoformat(),
+            # Snapshot under the lock: iterating while another thread inserts
+            # raised RuntimeError and the save was silently lost (#666).
+            with self._cache_lock:
+                cache_data = {
+                    f"{lat},{lon}": {
+                        'data': entry['data'],
+                        'days': entry['days'],
+                        'timestamp': entry['timestamp'].isoformat(),
+                    }
+                    for (lat, lon), entry in self.forecast_cache.items()
                 }
 
-            with open(self.forecast_cache_file, 'w') as f:
-                json.dump(cache_data, f, indent=2)
-            secure_chmod(self.forecast_cache_file)
+            if not self._write_cache_file(self.forecast_cache_file, cache_data):
+                return
 
             logger.debug(f"Saved {len(cache_data)} entries to forecast cache file")
 
@@ -317,29 +336,30 @@ class WeatherFetcher:
         """
         now = datetime.now()
 
-        for cache_key, cache_entry in list(self.forecast_cache.items()):
-            cache_lat, cache_lon = cache_key
+        with self._cache_lock:
+            for cache_key, cache_entry in list(self.forecast_cache.items()):
+                cache_lat, cache_lon = cache_key
 
-            cache_age = now - cache_entry['timestamp']
-            if cache_age > timedelta(hours=self.forecast_cache_duration_hours):
-                del self.forecast_cache[cache_key]
-                logger.debug(f"Removed expired forecast cache for ({cache_lat:.4f}, {cache_lon:.4f}) "
-                           f"- age: {cache_age.total_seconds()/3600:.1f} hours")
-                continue
+                cache_age = now - cache_entry['timestamp']
+                if cache_age > timedelta(hours=self.forecast_cache_duration_hours):
+                    self.forecast_cache.pop(cache_key, None)
+                    logger.debug(f"Removed expired forecast cache for ({cache_lat:.4f}, {cache_lon:.4f}) "
+                               f"- age: {cache_age.total_seconds()/3600:.1f} hours")
+                    continue
 
-            if cache_entry['days'] < days:
-                # Cached forecast doesn't cover enough days for this request.
-                continue
+                if cache_entry['days'] < days:
+                    # Cached forecast doesn't cover enough days for this request.
+                    continue
 
-            distance_km = geodesic((lat, lon), (cache_lat, cache_lon)).km
-            if distance_km <= self.cache_radius_km:
-                cache_age_min = cache_age.total_seconds() / 60
-                logger.debug(f"Using cached forecast from ({cache_lat:.4f}, {cache_lon:.4f}) "
-                           f"for ({lat:.4f}, {lon:.4f}) - {distance_km:.2f}km away, "
-                           f"{cache_age_min:.1f} min old")
-                return cache_entry['data'][:days]
+                distance_km = geodesic((lat, lon), (cache_lat, cache_lon)).km
+                if distance_km <= self.cache_radius_km:
+                    cache_age_min = cache_age.total_seconds() / 60
+                    logger.debug(f"Using cached forecast from ({cache_lat:.4f}, {cache_lon:.4f}) "
+                               f"for ({lat:.4f}, {lon:.4f}) - {distance_km:.2f}km away, "
+                               f"{cache_age_min:.1f} min old")
+                    return cache_entry['data'][:days]
 
-        return None
+            return None
 
     def _load_aqi_cache(self) -> Dict:
         """Load the air-quality cache from JSON file (parallel to _load_cache)."""
@@ -369,17 +389,19 @@ class WeatherFetcher:
     def _save_aqi_cache(self):
         """Save the air-quality cache to JSON file (parallel to _save_cache)."""
         try:
-            cache_data = {}
-            for (lat, lon), entry in self.aqi_cache.items():
-                key_str = f"{lat},{lon}"
-                cache_data[key_str] = {
-                    'data': entry['data'],
-                    'timestamp': entry['timestamp'].isoformat(),
+            # Snapshot under the lock: iterating while another thread inserts
+            # raised RuntimeError and the save was silently lost (#666).
+            with self._cache_lock:
+                cache_data = {
+                    f"{lat},{lon}": {
+                        'data': entry['data'],
+                        'timestamp': entry['timestamp'].isoformat(),
+                    }
+                    for (lat, lon), entry in self.aqi_cache.items()
                 }
 
-            with open(self.aqi_cache_file, 'w') as f:
-                json.dump(cache_data, f, indent=2)
-            secure_chmod(self.aqi_cache_file)
+            if not self._write_cache_file(self.aqi_cache_file, cache_data):
+                return
 
             logger.debug(f"Saved {len(cache_data)} entries to air-quality cache file")
 
@@ -401,25 +423,26 @@ class WeatherFetcher:
         """Find cached air-quality data for a nearby location (if not expired)."""
         now = datetime.now()
 
-        for cache_key, cache_entry in list(self.aqi_cache.items()):
-            cache_lat, cache_lon = cache_key
+        with self._cache_lock:
+            for cache_key, cache_entry in list(self.aqi_cache.items()):
+                cache_lat, cache_lon = cache_key
 
-            cache_age = now - cache_entry['timestamp']
-            if cache_age > timedelta(hours=self.aqi_cache_duration_hours):
-                del self.aqi_cache[cache_key]
-                logger.debug(f"Removed expired air-quality cache for ({cache_lat:.4f}, {cache_lon:.4f}) "
-                           f"- age: {cache_age.total_seconds()/3600:.1f} hours")
-                continue
+                cache_age = now - cache_entry['timestamp']
+                if cache_age > timedelta(hours=self.aqi_cache_duration_hours):
+                    self.aqi_cache.pop(cache_key, None)
+                    logger.debug(f"Removed expired air-quality cache for ({cache_lat:.4f}, {cache_lon:.4f}) "
+                               f"- age: {cache_age.total_seconds()/3600:.1f} hours")
+                    continue
 
-            distance_km = geodesic((lat, lon), (cache_lat, cache_lon)).km
-            if distance_km <= self.cache_radius_km:
-                cache_age_min = cache_age.total_seconds() / 60
-                logger.debug(f"Using cached air quality from ({cache_lat:.4f}, {cache_lon:.4f}) "
-                           f"for ({lat:.4f}, {lon:.4f}) - {distance_km:.2f}km away, "
-                           f"{cache_age_min:.1f} min old")
-                return cache_entry['data']
+                distance_km = geodesic((lat, lon), (cache_lat, cache_lon)).km
+                if distance_km <= self.cache_radius_km:
+                    cache_age_min = cache_age.total_seconds() / 60
+                    logger.debug(f"Using cached air quality from ({cache_lat:.4f}, {cache_lon:.4f}) "
+                               f"for ({lat:.4f}, {lon:.4f}) - {distance_km:.2f}km away, "
+                               f"{cache_age_min:.1f} min old")
+                    return cache_entry['data']
 
-        return None
+            return None
 
     def get_air_quality(self, lat: float, lon: float, save_cache: bool = True) -> Optional[Dict]:
         """
@@ -472,11 +495,12 @@ class WeatherFetcher:
 
             logger.info(f"Fetched air quality for ({lat:.4f}, {lon:.4f}): US AQI {aqi_data['aqi']}")
 
-            self.aqi_cache[(lat, lon)] = {
-                'data': aqi_data,
-                'timestamp': datetime.now(),
-            }
-            self._evict_oldest_aqi_if_needed()
+            with self._cache_lock:
+                self.aqi_cache[(lat, lon)] = {
+                    'data': aqi_data,
+                    'timestamp': datetime.now(),
+                }
+                self._evict_oldest_aqi_if_needed()
 
             if save_cache:
                 self._save_aqi_cache()
@@ -548,11 +572,12 @@ class WeatherFetcher:
                        f"Wind {conditions['wind_speed_kph']:.1f} km/h from {conditions['wind_direction_deg']}°")
             
             # Cache the result with timestamp
-            self.cache[(lat, lon)] = {
-                'data': conditions,
-                'timestamp': datetime.now()
-            }
-            self._evict_oldest_if_needed()
+            with self._cache_lock:
+                self.cache[(lat, lon)] = {
+                    'data': conditions,
+                    'timestamp': datetime.now()
+                }
+                self._evict_oldest_if_needed()
 
             if save_cache:
                 self._save_cache()
@@ -696,12 +721,13 @@ class WeatherFetcher:
 
             logger.info(f"Fetched {len(forecasts)}-day forecast for ({lat:.4f}, {lon:.4f})")
 
-            self.forecast_cache[(lat, lon)] = {
-                'data': forecasts,
-                'days': len(forecasts),
-                'timestamp': datetime.now(),
-            }
-            self._evict_oldest_forecast_if_needed()
+            with self._cache_lock:
+                self.forecast_cache[(lat, lon)] = {
+                    'data': forecasts,
+                    'days': len(forecasts),
+                    'timestamp': datetime.now(),
+                }
+                self._evict_oldest_forecast_if_needed()
             if save_cache:
                 self._save_forecast_cache()
 

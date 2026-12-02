@@ -417,3 +417,58 @@ class TestWeatherConcurrencyCap:
         assert elapsed < _WEATHER_SEMAPHORE_WAIT_S + 3
         for i in range(_MAX_CONCURRENT_WEATHER_CALLS):
             assert results[f"inflight{i}"] is not None
+
+
+class TestCacheThreadSafety:
+    """#666: concurrent lookups/inserts/saves on the shared cache dicts."""
+
+    def _expired(self, fetcher, n=200):
+        old = datetime.now() - timedelta(hours=fetcher.cache_duration_hours + 1)
+        for i in range(n):
+            fetcher.cache[(40.0 + i * 0.1, -87.0)] = {'data': {'i': i}, 'timestamp': old}
+
+    def test_concurrent_expiry_raises_nothing(self, fetcher):
+        self._expired(fetcher)
+        errors = []
+
+        def lookup():
+            try:
+                fetcher._find_cached_weather(0.0, 0.0)
+            except Exception as exc:  # pragma: no cover - the bug
+                errors.append(exc)
+
+        threads = [threading.Thread(target=lookup) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not errors
+        assert fetcher.cache == {}
+
+    def test_save_while_inserting_never_loses_the_file(self, fetcher):
+        stop = threading.Event()
+
+        def insert():
+            i = 0
+            while not stop.is_set():
+                with fetcher._cache_lock:
+                    fetcher.cache[(i % 300 * 0.001, 0.0)] = {'data': {}, 'timestamp': datetime.now()}
+                i += 1
+                time.sleep(0)
+
+        t = threading.Thread(target=insert)
+        t.start()
+        try:
+            for _ in range(10):
+                fetcher._save_cache()
+        finally:
+            stop.set()
+            t.join()
+        reloaded = fetcher._load_cache()
+        assert reloaded, 'save was lost'
+
+    def test_save_is_atomic_and_leaves_no_temp_file(self, fetcher):
+        fetcher.cache[(1.0, 2.0)] = {'data': {'x': 1}, 'timestamp': datetime.now()}
+        fetcher._save_cache()
+        assert fetcher._load_cache()[(1.0, 2.0)]['data'] == {'x': 1}
+        assert not list(fetcher.cache_file.parent.glob('*.tmp'))
