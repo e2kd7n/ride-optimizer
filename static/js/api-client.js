@@ -3,22 +3,37 @@
  * Handles all API communication with error handling and retry logic
  */
 
+// One CSRF token per page and base URL, shared by every APIClient instance
+// (#671): Explore and Reports each built several clients, and every one
+// fetched /api/csrf-token in its constructor.
+const _csrfShared = new Map();  // baseURL -> { token, ready }
+
 class APIClient {
     constructor(baseURL = '/api') {
         this.baseURL = baseURL;
         this.retryAttempts = 3;
         this.retryDelay = 1000; // ms
         this.timeout = 10000; // 10 second timeout
-        this._csrfToken = null;
-        this._csrfReady = this._fetchCsrfToken();
+        if (!_csrfShared.has(baseURL)) {
+            const shared = { token: null, ready: null };
+            _csrfShared.set(baseURL, shared);
+            shared.ready = this._fetchCsrfToken();
+        }
     }
 
+    get _csrfToken() { return _csrfShared.get(this.baseURL).token; }
+
+    get _csrfReady() { return _csrfShared.get(this.baseURL).ready; }
+
+    set _csrfReady(promise) { _csrfShared.get(this.baseURL).ready = promise; }
+
     async _fetchCsrfToken() {
+        const shared = _csrfShared.get(this.baseURL);
         try {
             const response = await fetch(`${this.baseURL}/csrf-token`);
             if (response.ok) {
                 const data = await response.json();
-                this._csrfToken = data.csrf_token;
+                shared.token = data.csrf_token;
             }
         } catch (e) {
             // Non-fatal: SameSite=Lax cookies still protect against cross-origin mutations
@@ -59,14 +74,23 @@ class APIClient {
     }
 
     /**
-     * Generic fetch wrapper with error handling and retry logic
+     * Generic fetch wrapper with error handling and retry logic.
+     *
+     * A mutation (POST/PUT/DELETE/PATCH) is not retried after a timeout,
+     * network error or 5xx unless the caller passes `maxAttempts` (#671): the
+     * server may still be working on it, and a retry would start a second
+     * analysis, save a duplicate plan or spend more ORS quota. It is still
+     * retried after a 429 (the server refused it unprocessed) and once after
+     * a rejected CSRF token.
      */
     async fetch(endpoint, options = {}) {
         const { timeoutMs, onRetry, maxAttempts, ...fetchOptions } = options;
-        const attempts = maxAttempts || this.retryAttempts;
+        let attempts = maxAttempts || this.retryAttempts;
         const url = `${this.baseURL}${endpoint}`;
         const method = (fetchOptions.method || 'GET').toUpperCase();
         const isMutation = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(method);
+        const retryUnprocessedOnly = isMutation && !maxAttempts;
+        let csrfRefreshed = false;
 
         // Ensure CSRF token is ready before any state-changing request
         if (isMutation) {
@@ -153,11 +177,19 @@ class APIClient {
                 // client error. Refresh the token and retry once before
                 // giving up, instead of surfacing a dead-end "Invalid
                 // request" to the user for something a silent retry fixes.
-                if (error.status === 400 && isMutation && attempt === 0 && /csrf/i.test(error.message)) {
+                if (error.status === 400 && isMutation && !csrfRefreshed && /csrf/i.test(error.message)) {
                     console.warn('CSRF token rejected — refreshing and retrying once');
+                    csrfRefreshed = true;
+                    attempts += 1;  // the refresh retry doesn't use up a normal attempt
                     this._csrfReady = this._fetchCsrfToken();
                     await this._csrfReady;
                     continue;
+                }
+
+                // #671: a mutation the server may already be processing is
+                // not repeated unless the caller opted in with maxAttempts.
+                if (retryUnprocessedOnly && error.status !== 429) {
+                    throw error;
                 }
 
                 // Don't retry on client errors (4xx) except 408 (timeout) and 429 (rate limit)
@@ -425,6 +457,8 @@ class APIClient {
         return this.fetch('/exploration/verify-tiles', {
             method: 'POST',
             body: JSON.stringify({ coordinates, tiles }),
+            // Read-only computation sent as POST: safe to retry (#671).
+            maxAttempts: this.retryAttempts,
         });
     }
 
@@ -439,6 +473,8 @@ class APIClient {
         return this.fetch('/exploration/new-tiles', {
             method: 'POST',
             body: JSON.stringify({ coordinates }),
+            // Read-only computation sent as POST: safe to retry (#671).
+            maxAttempts: this.retryAttempts,
         });
     }
 
@@ -478,6 +514,8 @@ class APIClient {
         return this.fetch('/planner/analyze', {
             method: 'POST',
             body: JSON.stringify(body),
+            // Read-only computation sent as POST: safe to retry (#671).
+            maxAttempts: this.retryAttempts,
         });
     }
 
