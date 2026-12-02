@@ -162,6 +162,25 @@ class TestConfigManagerLoadErrors:
         cm = ConfigManager(str(empty))
         assert cm.get_all() == {}
 
+    @pytest.mark.parametrize('text', [
+        'long_rides:\n  a: 1\nother: 2\nlong_rides:\n  b: 3\n',
+        'section:\n  key: 1\n  key: 2\n',
+    ])
+    def test_duplicate_keys_rejected(self, tmp_path, text):
+        """#678: PyYAML silently kept the last of two same-named keys."""
+        f = tmp_path / 'dup.yaml'
+        f.write_text(text)
+        with pytest.raises(yaml.YAMLError, match='duplicate key'):
+            ConfigManager(str(f))
+
+    def test_merge_key_override_allowed(self, tmp_path):
+        f = tmp_path / 'merge.yaml'
+        f.write_text('base: &b\n  k: 1\n  j: 2\nderived:\n  <<: *b\n  k: 3\n')
+        assert ConfigManager(str(f)).get('derived') == {'k': 3, 'j': 2}
+
+    def test_shipped_config_loads(self):
+        assert ConfigManager('config/config.yaml').get('long_rides.min_distance_km') is not None
+
 
 class TestLoadConfigCompat:
     def test_load_config_returns_singleton(self, config_file):

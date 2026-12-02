@@ -48,8 +48,6 @@ data_fetching:
   max_activities: 500
   backfill_page_size: 200  # page size for the explicit full-history backfill (issue #486)
 
-long_rides:
-
 location_detection:
   clustering:
     eps: 0.002  # ~200 meters

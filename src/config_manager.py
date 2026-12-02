@@ -28,6 +28,28 @@ import os
 from pathlib import Path
 from typing import Any, Optional, Dict
 import yaml
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects a mapping key appearing twice.
+
+    PyYAML silently keeps the last of two same-named keys, so a second
+    `long_rides:` block quietly replaced the first (#678).
+    """
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        # Only this mapping's own keys: overriding a key pulled in with a
+        # `<<:` merge is legitimate, so check before flatten_mapping runs.
+        for key_node, _ in node.value:
+            if key_node.tag == 'tag:yaml.org,2002:merge':
+                continue
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"duplicate key {key!r}", key_node.start_mark)
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
 from dotenv import load_dotenv
 
 logger = SecureLogger(__name__)
@@ -105,7 +127,7 @@ class ConfigManager:
 
         try:
             with open(self.config_file, 'r') as f:
-                self._config = yaml.safe_load(f) or {}
+                self._config = yaml.load(f, Loader=_UniqueKeyLoader) or {}
             self._config = self._replace_env_vars(self._config)
             logger.info(f"Configuration loaded from {self.config_file}")
         except yaml.YAMLError as e:

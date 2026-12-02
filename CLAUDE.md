@@ -71,11 +71,9 @@ Flask dev config lives in `.flaskenv`. Encrypted OAuth tokens are auto-generated
 
 ## Unexposed Backend Capabilities
 
-### PlannerService — API exists, no UI consumes it
+### PlannerService — mostly unused by the UI
 
-`PlannerService` (`app/services/planner_service.py`) is wired to `/api/planner/recommendations`, `/api/planner/rides/nearby`, `/api/planner/rides/<id>`, and `/api/planner/analyze` (`launch.py`), and `static/js/api-client.js` has matching client methods (`getLongRideRecommendations`, `getRidesNearLocation`, `getLongRideDetails`, `analyzeLongRide`). No page currently calls them — build a planner page/view before adding a competing feature.
-
-One method remains fully unexposed: `generate_long_rides_map(long_rides, home_location)`, which builds a Folium HTML map with weather-segmented route coloring — no endpoint calls it yet.
+`PlannerService` (`app/services/planner_service.py`) is wired to `/api/planner/recommendations`, `/api/planner/rides/nearby`, `/api/planner/rides/<id>`, and `/api/planner/analyze` (`app/api/planner_bp.py`), and `static/js/api-client.js` has matching client methods (`getLongRideRecommendations`, `getRidesNearLocation`, `getLongRideDetails`, `analyzeLongRide`). Only `getLongRideRecommendations` has a caller (the dashboard's long-ride planner card, `dashboard.js`); the other three are unused — build on them before adding a competing feature.
 
 ### `/api/routes/search` endpoint (`launch.py`)
 

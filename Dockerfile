@@ -35,7 +35,8 @@ ENV PATH=/opt/venv/bin:$PATH \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     APP_PORT=8083 \
     # numpy/scipy BLAS backends default to one thread per core, which
-    # multiplies memory/CPU pressure inside the 512MB container on the Pi.
+    # multiplies memory/CPU pressure inside the memory-capped container on
+    # the Pi (mem_limit in docker-compose.yml).
     # Analysis parallelism is governed by ANALYSIS_N_WORKERS instead.
     OPENBLAS_NUM_THREADS=1 \
     OMP_NUM_THREADS=1 \
