@@ -39,6 +39,9 @@ from src.pii_sanitizer import (
 _WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 _MAX_ROWS = 50
 _MAX_BUCKETS = 120
+# Fields of a personal record that may be sent to Claude. Never add id/url.
+_RECORD_FIELDS = ('date', 'name', 'source', 'distance_mi', 'speed_mph',
+                  'elevation_ft', 'time_h', 'kilojoules')
 
 _SORT_KEYS = {
     'date_desc': (lambda a: a['_start'], True),
@@ -351,9 +354,12 @@ class ChatTools:
 
         if group_by == 'none':
             starts = sorted(m['_start'] for m in matches)
-            records = _compute_records(acts)
-            for r in records.values():
-                r.pop('id', None)
+            # Explicit field list: the page's record dicts also carry the
+            # activity id and its Strava/Garmin URL, which must not leave (#625).
+            records = {
+                kind: {f: r[f] for f in _RECORD_FIELDS if f in r}
+                for kind, r in _compute_records(acts).items()
+            }
             return {
                 'summary': _compute_summary(acts),
                 'records': records,

@@ -4,6 +4,7 @@ The Anthropic client is always mocked; no test makes a live API call.
 """
 
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -94,6 +95,23 @@ class TestChatTools:
         assert out['last_date'] == '2026-09-12'
         assert out['records']['longest_ride']['distance_mi'] == 60.0
         assert 'id' not in out['records']['longest_ride']
+        assert 'url' not in out['records']['longest_ride']
+
+    @pytest.mark.parametrize('name,args', [
+        ('get_totals', {}),
+        ('get_totals', {'group_by': 'month'}),
+        ('get_totals', {'group_by': 'gear'}),
+        ('search_activities', {}),
+        ('list_gear', {}),
+        ('list_routes', {}),
+    ])
+    def test_no_activity_ids_or_urls_leave(self, name, args):
+        """#625: tool output must carry no activity URLs or Strava-sized IDs."""
+        acts = [_act(16234567890 + i, f'2026-09-0{i + 1}T08:00:00', 20.0 + i) for i in range(3)]
+        t = ChatTools(lambda: acts, lambda: GEAR, lambda: _FakeLibrary())
+        text = t.execute(name, args)
+        assert not re.search(r'activities?/\d', text), text
+        assert not re.search(r'\d{9,}', text), text
 
     def test_totals_by_month_compares_years(self, tools):
         out = _run(tools, 'get_totals', {'group_by': 'month'})
