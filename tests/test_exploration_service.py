@@ -604,9 +604,9 @@ class TestComputeRoute:
 
         assert result["status"] == "error"
         assert "too long" in result["message"].lower()
-        # Only the initial call happened — the budget check stopped the loop
-        # before a second retry, instead of grinding through every candidate.
-        assert mock_ors.call_count == 1
+        # No ORS call at all: the budget was spent before the first one, and
+        # a timeout of 0 would make requests raise ValueError (#667).
+        assert mock_ors.call_count == 0
 
     def test_first_ors_call_uses_budget_capped_timeout(self, service_with_key, mock_config):
         """#578: the *first* ORS call must use the wall-clock-budget-capped

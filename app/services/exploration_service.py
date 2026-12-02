@@ -65,6 +65,9 @@ ROUTE_CACHE_FILENAME = "route_cache.json"
 # are split into segments well under the extent cap.
 ORS_MAX_WAYPOINTS = 50
 
+# Floor for a single ORS call's timeout: requests rejects 0 (#667).
+_MIN_ORS_CALL_TIMEOUT_S = 0.1
+
 FENCE_GAP_M = 40
 FENCE_WIDTH_M = 150
 FENCE_MAX_SEGMENT_M = 15000
@@ -493,6 +496,8 @@ class ExplorationService:
         exclude: Optional[List[str]] = None,
         bounds: Optional[List[float]] = None,
         polygon: Optional[List[List[float]]] = None,
+        *,
+        deadline: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Compute a road-following route via ORS for the given waypoints.
 
@@ -512,6 +517,10 @@ class ExplorationService:
             polygon: Optional rider-drawn polygon ``[[lat, lon], ...]`` (3+
                 vertices). Takes precedence over ``bounds``; fenced the same
                 way, with strips just outside each polygon edge.
+            deadline: Internal — a time.monotonic() deadline shared with the
+                caller. _compute_chunked_route passes one so the whole
+                multi-chunk route fits in ors_max_wait_seconds (#667),
+                rather than each chunk getting a fresh budget.
 
         Returns:
             Dict with ``status``, and on success:
@@ -539,7 +548,8 @@ class ExplorationService:
         # point-to-point requests were enough to starve the whole app for
         # every user, not just the one waiting on ORS.
         max_wait = float(self.config.get("exploration.ors_max_wait_seconds", 40))
-        deadline = time.monotonic() + max_wait
+        if deadline is None:
+            deadline = time.monotonic() + max_wait
 
         if not api_key:
             return {
@@ -552,7 +562,8 @@ class ExplorationService:
         # consecutive chunks sharing their boundary waypoint and stitched
         # together; each chunk goes through the normal cached path below.
         if len(waypoints) > ORS_MAX_WAYPOINTS:
-            return self._compute_chunked_route(waypoints, surface_preference, exclude, bounds, polygon)
+            return self._compute_chunked_route(waypoints, surface_preference, exclude, bounds, polygon,
+                                               deadline=deadline)
 
         # Memoization key — waypoints as a tuple of pairs + profile + the
         # resolved avoid_features (#575), so a "no motorways" request never
@@ -626,10 +637,16 @@ class ExplorationService:
         exclude: Optional[List[str]],
         bounds: Optional[List[float]],
         polygon: Optional[List[List[float]]] = None,
+        *,
+        deadline: float,
     ) -> Dict[str, Any]:
         """Route a waypoint list longer than ORS_MAX_WAYPOINTS as consecutive
         chunks (each sharing its first waypoint with the previous chunk's
-        last) and stitch the results into one route."""
+        last) and stitch the results into one route.
+
+        Every chunk shares the caller's one ``deadline`` (#667): a fresh
+        budget per chunk let a 250-waypoint request hold a thread for ~4
+        minutes and spend the ORS per-minute quota in one click."""
         chunks = []
         i = 0
         while i < len(waypoints) - 1:
@@ -643,7 +660,8 @@ class ExplorationService:
         surface_m = {"paved_pct": 0.0, "unpaved_pct": 0.0, "unknown_pct": 0.0}
         enforced = []
         for n, chunk in enumerate(chunks, 1):
-            part = self.compute_route(chunk, surface_preference=surface_preference, exclude=exclude, bounds=bounds, polygon=polygon)
+            part = self.compute_route(chunk, surface_preference=surface_preference, exclude=exclude,
+                                      bounds=bounds, polygon=polygon, deadline=deadline)
             if part.get("status") != "success":
                 msg = part.get("message") or "Road routing failed"
                 return {"status": "error", "message": f"{msg} (route segment {n} of {len(chunks)})"}
@@ -696,8 +714,24 @@ class ExplorationService:
         timeout = int(self.config.get("exploration.ors_timeout_seconds", 15))
 
         def _budget_timeout() -> float:
-            """Per-call timeout capped to whatever's left of the overall budget."""
-            return max(0.0, min(timeout, deadline - time.monotonic()))
+            """Per-call timeout capped to whatever's left of the overall budget.
+
+            Never below _MIN_ORS_CALL_TIMEOUT_S: requests raises ValueError
+            for a timeout of 0 (#667). Callers check the deadline first, so
+            this floor only matters for the last sliver of the budget.
+            """
+            return max(_MIN_ORS_CALL_TIMEOUT_S, min(timeout, deadline - time.monotonic()))
+
+        if time.monotonic() >= deadline:
+            logger.warning("ORS route budget (%.0fs) spent before the first call", max_wait)
+            return {
+                "status": "error",
+                "message": "Road routing is taking too long — try again, or a shorter/simpler route",
+            }
+        # The key this request was asked under. If unroutable waypoints are
+        # dropped below, the result is cached under this key too, so asking
+        # again doesn't cost the same failed call plus the retry (#667).
+        requested_key = cache_key
 
         # ORS expects [lon, lat] pairs.
         ors_coords = [[lon, lat] for lat, lon in waypoints]
@@ -762,6 +796,7 @@ class ExplorationService:
             )
             cached_result = self._cache_get(cache_key)
             if cached_result is not None:
+                self._store_route_cache(requested_key, cached_result, time.monotonic() + ttl)
                 return cached_result
             raw = ors_client.get_route(
                 ors_coords, profile, avoid_features=avoid_features, api_key=api_key, timeout=_budget_timeout(), **extra_kwargs,
@@ -794,6 +829,8 @@ class ExplorationService:
             return {"status": "error", "message": "Unexpected ORS response format"}
 
         self._store_route_cache(cache_key, result, time.monotonic() + ttl)
+        if cache_key != requested_key:
+            self._store_route_cache(requested_key, result, time.monotonic() + ttl)
         return result
 
     # ── helpers ──────────────────────────────────────────────────

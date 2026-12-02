@@ -163,6 +163,65 @@ class TestChunkedRoute:
         assert result["status"] == "error"
         assert "segment 2 of 3" in result["message"]
 
+    def test_chunks_share_one_deadline(self, service_with_key, monkeypatch):
+        """#667: each chunk used to get a fresh ors_max_wait_seconds budget."""
+        import app.services.exploration_service as es
+        clock = {"t": 1000.0}
+        monkeypatch.setattr(es.time, "monotonic", lambda: clock["t"])
+        timeouts = []
+
+        def slow(coords, profile, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            clock["t"] += 25.0          # each chunk's ORS call takes 25 s
+            return self._fake(coords, profile)
+
+        wps = [[41.9 + i * 0.001, -87.7] for i in range(120)]
+        with patch("src.ors_client.get_route", side_effect=slow) as mock_get:
+            result = service_with_key.compute_route(wps)   # default budget 40 s
+        # Chunks 1 and 2 use 50 s of the shared 40 s budget; chunk 3 is never
+        # sent. With a fresh budget per chunk all three ran (75 s).
+        assert result["status"] == "error"
+        assert "segment 3 of 3" in result["message"]
+        assert mock_get.call_count == 2
+        assert all(t > 0 for t in timeouts)
+
+    def test_budget_timeout_never_zero(self, service_with_key, monkeypatch):
+        """#667: requests raises ValueError for timeout=0."""
+        import app.services.exploration_service as es
+        clock = {"t": 1000.0}
+        monkeypatch.setattr(es.time, "monotonic", lambda: clock["t"])
+        seen = []
+
+        def nearly_out(coords, profile, **kwargs):
+            seen.append(kwargs["timeout"])
+            if len(seen) == 1:
+                clock["t"] += 39.9999   # leaves almost nothing of the 40 s
+                return {"_ors_profile_unavailable": True}
+            return self._fake(coords, profile)
+
+        with patch("src.ors_client.get_route", side_effect=nearly_out):
+            service_with_key.compute_route(_WPS, surface_preference="paved")
+        assert len(seen) == 2
+        assert min(seen) >= es._MIN_ORS_CALL_TIMEOUT_S
+
+    def test_pruned_route_cached_under_requested_key(self, service_with_key):
+        """#667: a route that succeeded after dropping an unroutable waypoint
+        was cached only under the pruned key, so repeating the request cost
+        two ORS calls every time."""
+        wps = [[41.98, -87.65], [41.985, -87.645], [41.99, -87.64]]
+        bad = [[-87.645, 41.985]]
+
+        def unroutable_middle(coords, profile, **kwargs):
+            if len(coords) == 3:
+                return {"_ors_unroutable": bad}
+            return self._fake(coords, profile)
+
+        with patch("src.ors_client.get_route", side_effect=unroutable_middle) as mock_get:
+            first = service_with_key.compute_route(wps)
+            second = service_with_key.compute_route(wps)
+        assert first["status"] == second["status"] == "success"
+        assert mock_get.call_count == 2   # failed call + pruned retry, then a cache hit
+
     def test_short_list_is_not_chunked(self, service_with_key):
         with patch("src.ors_client.get_route", side_effect=self._fake) as mock_get:
             result = service_with_key.compute_route([[41.9 + i * 0.001, -87.7] for i in range(50)])
