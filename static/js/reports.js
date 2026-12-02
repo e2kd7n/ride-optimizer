@@ -15,6 +15,15 @@ let statsData = null;       // last /api/stats response
 let gearData = null;        // last /api/stats/gear response
 let gearMeta = {};          // gear_id -> gear object
 
+// #670: each loader only renders the response to its most recent call.
+// Tapping "This year" then "All time", or paging the calendar quickly,
+// let a slower earlier response land under the newer button or heading.
+const _loadSeq = {};
+function beginLoad(name) {
+    const my = (_loadSeq[name] = (_loadSeq[name] || 0) + 1);
+    return () => my === _loadSeq[name];
+}
+
 // -----------------------------------------------------------------------
 // Boot
 // -----------------------------------------------------------------------
@@ -88,9 +97,11 @@ function unitNoun(n) {
 // Stats loading
 // -----------------------------------------------------------------------
 async function loadStats() {
+    const isCurrent = beginLoad('stats');
     setLoading(true);
     try {
         const resp = await api.get(`/stats?period=${currentPeriod}&activity_class=${currentClass}`);
+        if (!isCurrent()) return;
         if (resp.status === 'no_data') {
             showNoData('No activities cached. Use Settings → Fetch Activities to sync from Strava.');
             return;
@@ -105,9 +116,9 @@ async function loadStats() {
         renderDistributionChart(statsData.speed_distribution, 'speed-chart', 'speed-chart-label', 'mph');
         renderDistributionChart(statsData.elevation_distribution, 'elevation-chart', 'elevation-chart-label', 'ft');
     } catch (e) {
-        showToast(`Failed to load stats: ${e.message}`, 'error');
+        if (isCurrent()) showToast(`Failed to load stats: ${e.message}`, 'error');
     } finally {
-        setLoading(false);
+        if (isCurrent()) setLoading(false);
     }
 }
 
@@ -402,9 +413,11 @@ async function loadActivities() {
     const footer = document.getElementById('activity-table-footer');
     const title = document.getElementById('activity-list-title');
     tbody.innerHTML = '<tr><td colspan="6" class="text-muted small ps-2">Loading…</td></tr>';
+    const isCurrent = beginLoad('activities');
 
     try {
         const resp = await api.get(url);
+        if (!isCurrent()) return;
         if (resp.status !== 'success') throw new Error(resp.message || 'Error');
 
         const { activities, total } = resp.data;
@@ -457,6 +470,7 @@ async function loadActivities() {
             ? `Showing ${shown} of ${total} activities`
             : `${total} ${total === 1 ? 'activity' : 'activities'}`;
     } catch (e) {
+        if (!isCurrent()) return;
         tbody.innerHTML = `<tr><td colspan="6" class="text-danger small ps-2">Error: ${escapeHtml(e.message)}</td></tr>`;
         footer.textContent = '';
     }
@@ -511,12 +525,15 @@ async function loadCalendar() {
     const summaryEl = document.getElementById('cal-summary');
     grid.innerHTML = '<div class="text-muted small">Loading…</div>';
     summaryEl.textContent = '';
+    const isCurrent = beginLoad('calendar');
 
     try {
         const resp = await api.get(`/stats/calendar?year=${calYear}&month=${calMonth}&activity_class=${currentClass}`);
+        if (!isCurrent()) return;
         if (resp.status !== 'success') throw new Error(resp.message || 'Error');
         renderCalendar(resp.data);
     } catch (e) {
+        if (!isCurrent()) return;
         grid.innerHTML = `<div class="text-danger small">Error: ${escapeHtml(e.message)}</div>`;
     }
 }

@@ -9,6 +9,13 @@
         selectedForComparison: [],
         mapInstance: null,
         displayedRoutes: new Map(), // Map of routeId -> {polyline, markers}
+        // #670: route ids whose details are being fetched for the map (a
+        // double tap no longer starts a second fetch), and a counter bumped
+        // by clearAllRoutes() so a fetch that started before a clear doesn't
+        // draw afterwards.
+        pendingRoutes: new Set(),
+        mapGeneration: 0,
+        usesRequestSeq: 0,
         selectedRouteId: null, // Track currently selected route for z-index management
         routeColors: ['#0B6FA6', '#1F8A8A', '#7A4FA0', '#E8702A', '#A8457E', '#C98A1D', '#8A5A3C']
     };
@@ -269,8 +276,13 @@
         }
 
         // Fetch route details to get coordinates
+        if (state.pendingRoutes.has(routeId)) return;
+        state.pendingRoutes.add(routeId);
+        const generation = state.mapGeneration;
         try {
             const response = await window.apiClient.getRouteDetails(routeId, route.type);
+            // Drawn meanwhile (Show all) or the map was cleared: nothing to add.
+            if (state.displayedRoutes.has(routeId) || generation !== state.mapGeneration) return;
             if (!response || !response.route || !response.route.coordinates || !response.route.coordinates.length) {
                 console.warn('No coordinates available for route:', routeId);
                 announce(`Unable to display ${route.name} - no coordinates available`);
@@ -369,6 +381,8 @@
             if (window.showToast) {
                 window.showToast(`Failed to display route: ${errorMessage}`, 'error');
             }
+        } finally {
+            state.pendingRoutes.delete(routeId);
         }
     }
 
@@ -440,10 +454,14 @@
             if (statusEl) statusEl.textContent = `Loading ${toLoad.length} routes…`;
 
             const colorBase = state.displayedRoutes.size;
+            const generation = state.mapGeneration;
             await Promise.all(toLoad.map(async (route, i) => {
                 const color = getColorForRoute(route, colorBase + i);
                 try {
                     const response = await window.apiClient.getRouteDetails(route.id, route.type);
+                    // #670: a second "Show all" (or a card tap) may have drawn
+                    // it already, or a clear may have superseded this load.
+                    if (state.displayedRoutes.has(route.id) || generation !== state.mapGeneration) return;
                     if (!response?.route?.coordinates?.length) return;
                     const coords = response.route.coordinates;
 
@@ -503,6 +521,7 @@
     }
 
     function clearAllRoutes() {
+        state.mapGeneration += 1;
         if (!state.mapInstance) {
             return;
         }
@@ -557,11 +576,14 @@
                 </div>`;
         }
 
-        const modal = new bootstrap.Modal(modalEl);
-        modal.show();
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        // #670: open A, close, open B — A's slower response must not render
+        // under B's title.
+        const mySeq = ++state.usesRequestSeq;
 
         try {
             const response = await window.apiClient.getRouteDetails(route.id, route.type);
+            if (mySeq !== state.usesRequestSeq) return;
             const detail = response && response.route ? response.route : {};
 
             const activityIds = detail.activity_ids || [];
@@ -608,6 +630,7 @@
             html += '</ul>';
             bodyEl.innerHTML = html;
         } catch (err) {
+            if (mySeq !== state.usesRequestSeq) return;
             console.error('Failed to load activity details:', err);
             bodyEl.innerHTML = `<div class="alert alert-warning mb-0">
                 <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
