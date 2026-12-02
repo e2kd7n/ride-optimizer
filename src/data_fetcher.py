@@ -319,7 +319,7 @@ class StravaDataFetcher:
                         before: Optional[datetime] = None,
                         use_cache: bool = True,
                         progress_callback=None,
-                        merge_cache: bool = False) -> List[Activity]:
+                        merge_cache: bool = True) -> List[Activity]:
         """
         Fetch activities from Strava API.
 

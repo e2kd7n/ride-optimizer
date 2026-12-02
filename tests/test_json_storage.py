@@ -238,6 +238,72 @@ class TestJSONStorage:
         with pytest.raises(ValueError):
             storage.update('../evil.json', lambda d: d, default={})
 
+    def test_update_refuses_to_overwrite_corrupt_file(self, storage):
+        """#668: a corrupt file used to reach the mutator as `default`, so a
+        recoverable saved_plans.json was replaced by [new_plan]."""
+        from src.json_storage import CorruptJSONError
+        path = storage.data_dir / 'plans.json'
+        path.write_text('[{"id": "keep-me"}, ')  # truncated
+        called = []
+
+        with pytest.raises(CorruptJSONError):
+            storage.update('plans.json', lambda d: called.append(d) or [{'id': 'new'}], default=[])
+
+        assert called == []
+        assert path.read_text() == '[{"id": "keep-me"}, '
+        backups = list(storage.data_dir.glob('plans.json.corrupt-*'))
+        assert len(backups) == 1 and backups[0].read_text() == '[{"id": "keep-me"}, '
+        assert 'plans.json' in storage.list_files()
+        assert not any('corrupt' in f for f in storage.list_files())
+
+    def test_update_reset_if_corrupt_backs_up_and_uses_default(self, storage):
+        path = storage.data_dir / 'log.json'
+        path.write_text('{not json')
+        ok, data = storage.update('log.json', lambda d: d + [1], default=[], reset_if_corrupt=True)
+        assert ok and data == [1]
+        assert storage.read('log.json') == [1]
+        assert len(list(storage.data_dir.glob('log.json.corrupt-*'))) == 1
+
+    def test_delete_waits_for_the_file_lock(self, storage):
+        """#668: delete() now takes the same lock as update()."""
+        import threading
+        storage.write('d.json', {'v': 1})
+        inside = threading.Event()
+        release = threading.Event()
+        deleted = []
+
+        def slow(data):
+            inside.set()
+            release.wait(5)
+            return data
+
+        t = threading.Thread(target=storage.update, args=('d.json', slow))
+        t.start()
+        inside.wait(5)
+        d = threading.Thread(target=lambda: deleted.append(storage.delete('d.json')))
+        d.start()
+        d.join(0.2)
+        assert d.is_alive(), 'delete ran inside another writer\'s read-modify-write'
+        release.set()
+        t.join()
+        d.join()
+        assert deleted == [True]
+        assert not storage.exists('d.json')
+
+
+class TestJobHistory:
+    def test_append_keeps_newest_and_survives_corruption(self, tmp_path):
+        from src.job_history import append_job_record
+        storage = JSONStorage(str(tmp_path))
+        for i in range(5):
+            append_job_record(storage, {'i': i}, keep=3)
+        assert [j['i'] for j in storage.read('job_history.json')['jobs']] == [2, 3, 4]
+
+        (tmp_path / 'job_history.json').write_text('{"jobs": [')
+        append_job_record(storage, {'i': 'after'})
+        assert storage.read('job_history.json') == {'jobs': [{'i': 'after'}]}
+        assert list(tmp_path.glob('job_history.json.corrupt-*'))
+
 
 @pytest.mark.integration
 class TestJSONStorageConcurrency:

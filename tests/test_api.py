@@ -659,6 +659,19 @@ class TestSavedPlansAPI:
         })
         assert response.status_code == 400
 
+    @pytest.mark.parametrize('field,value', [
+        ('distance', {'a': 1}),
+        ('duration', '45'),
+        ('elevation', -5),
+        ('distance', True),
+        ('distance', 1e12),
+    ])
+    def test_save_plan_rejects_non_numeric_fields(self, client, field, value):
+        """#668: numeric plan fields were stored as any JSON."""
+        response = client.post('/api/plans', json={'route_id': 'r', field: value})
+        assert response.status_code == 400
+        assert field in response.get_json()['message']
+
 
 @pytest.mark.unit
 class TestHourlyForecastAPI:

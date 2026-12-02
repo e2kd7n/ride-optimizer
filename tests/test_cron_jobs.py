@@ -33,10 +33,24 @@ def temp_project_dir(tmp_path):
     return tmp_path
 
 
+def _storage_mock():
+    """Mock JSONStorage whose update() runs the mutator over read() and
+    write()s the result, like the real locked read-modify-write (#668)."""
+    s = Mock()
+
+    def _update(name, mutator, default=None, reset_if_corrupt=False):
+        new = mutator(s.read(name, default=default))
+        s.write(name, new)
+        return True, new
+
+    s.update.side_effect = _update
+    return s
+
+
 @pytest.fixture
 def mock_storage():
     """Mock JSONStorage."""
-    storage = Mock()
+    storage = _storage_mock()
     storage.read.return_value = {'jobs': []}
     storage.write.return_value = None
     return storage
@@ -77,7 +91,7 @@ class TestDailyAnalysisJob:
     @patch('cron.daily_analysis.ConfigManager.get_instance')
     def test_daily_analysis_success(self, mock_config, mock_storage_class, mock_run):
         """Runs the analysis in this process, records history, nudges the app."""
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
         mock_run.return_value = _done_state()
@@ -108,7 +122,7 @@ class TestDailyAnalysisJob:
     @patch('cron.daily_analysis.ConfigManager.get_instance')
     def test_daily_analysis_error_status(self, mock_config, mock_storage_class, mock_run):
         """A run that ends in 'error' exits 1 and records the failure."""
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
         mock_run.return_value = _done_state(status='error', label='Error: boom',
@@ -126,7 +140,7 @@ class TestDailyAnalysisJob:
     @patch('cron.daily_analysis.ConfigManager.get_instance')
     def test_daily_analysis_error_payload_in_done_job(self, mock_config, mock_storage_class, mock_run):
         """A 'done' state whose result payload is an error still exits 1 (#498)."""
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
         mock_run.return_value = _done_state(result={'status': 'error', 'activities_count': 0,
@@ -140,7 +154,7 @@ class TestDailyAnalysisJob:
     @patch('cron.daily_analysis.ConfigManager.get_instance')
     def test_daily_analysis_stopped_is_a_failure(self, mock_config, mock_storage_class, mock_run):
         """Someone pressed Stop on the nightly run: no new results, exit 1."""
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
         mock_run.return_value = _done_state(status='stopped', label='Analysis stopped',
@@ -152,7 +166,7 @@ class TestDailyAnalysisJob:
     @patch('cron.daily_analysis.JSONStorage')
     @patch('cron.daily_analysis.ConfigManager.get_instance')
     def test_daily_analysis_unexpected_exception(self, mock_config, mock_storage_class, mock_run):
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
         from cron import daily_analysis
@@ -227,7 +241,7 @@ class TestNightlySync:
     @patch('cron.daily_analysis.ConfigManager.get_instance')
     def test_sync_failure_still_runs_analysis_and_is_recorded(self, mock_config, mock_storage_class,
                                                               mock_run, mock_nudge):
-        storage = Mock()
+        storage = _storage_mock()
         storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = storage
         mock_run.return_value = {'status': 'done', 'result': {'status': 'success', 'activities_count': 5}}
@@ -257,7 +271,7 @@ class TestWeatherRefreshJob:
     @patch('cron.weather_refresh.JSONStorage')
     def test_weather_refresh_success(self, mock_storage_class, mock_get):
         """Job hits /api/weather and records history."""
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
 
@@ -277,7 +291,7 @@ class TestWeatherRefreshJob:
     @patch('cron.weather_refresh.JSONStorage')
     def test_weather_refresh_no_location(self, mock_storage_class, mock_get):
         """A 400 (no home location configured) is a graceful skip."""
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
 
@@ -290,7 +304,7 @@ class TestWeatherRefreshJob:
     @patch('cron.weather_refresh.JSONStorage')
     def test_weather_refresh_failure_non_critical(self, mock_storage_class, mock_get):
         """Weather refresh failure is non-critical: exit 0, failure recorded."""
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
 
@@ -320,7 +334,7 @@ class TestCacheCleanupJob:
         
         with patch('cron.cache_cleanup.project_root', temp_project_dir):
             with patch('cron.cache_cleanup.JSONStorage') as mock_storage_class:
-                mock_storage = Mock()
+                mock_storage = _storage_mock()
                 mock_storage.read.return_value = {'jobs': []}
                 mock_storage_class.return_value = mock_storage
                 
@@ -345,7 +359,7 @@ class TestCacheCleanupJob:
         
         with patch('cron.cache_cleanup.project_root', temp_project_dir):
             with patch('cron.cache_cleanup.JSONStorage') as mock_storage_class:
-                mock_storage = Mock()
+                mock_storage = _storage_mock()
                 mock_storage.read.return_value = {'jobs': []}
                 mock_storage_class.return_value = mock_storage
                 
@@ -372,7 +386,7 @@ class TestCacheCleanupJob:
 
         with patch('cron.cache_cleanup.project_root', temp_project_dir):
             with patch('cron.cache_cleanup.JSONStorage') as mock_storage_class:
-                mock_storage = Mock()
+                mock_storage = _storage_mock()
                 mock_storage.read.return_value = {'jobs': []}
                 mock_storage_class.return_value = mock_storage
 
@@ -400,7 +414,7 @@ class TestSystemHealthJob:
         mock_last_analysis.return_value = {'status': 'healthy', 'age_hours': 1.0}
         mock_api_status.return_value = {'status': 'healthy', 'response_time_ms': 100}
         
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
         
@@ -422,7 +436,7 @@ class TestSystemHealthJob:
             'percent_used': 95
         }
         
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
         
@@ -444,7 +458,7 @@ class TestCronJobHistory:
     def test_job_history_recorded(self, mock_config, mock_storage_class,
                                   mock_run, mock_sync, mock_nudge):
         """Test job execution is recorded in history."""
-        mock_storage = Mock()
+        mock_storage = _storage_mock()
         mock_storage.read.return_value = {'jobs': []}
         mock_storage_class.return_value = mock_storage
         mock_run.return_value = {'status': 'done', 'result': {'activities_count': 100}}

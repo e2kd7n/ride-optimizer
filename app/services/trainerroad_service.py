@@ -604,7 +604,7 @@ class TrainerRoadService:
                     cache[wid] = entry
                 return cache
 
-            self._cache_storage.update(WORKOUTS_CACHE.name, _merge, default={})
+            self._cache_storage.update(WORKOUTS_CACHE.name, _merge, default={}, reset_if_corrupt=True)
             created = counts['created']
             updated = counts['updated']
             self.last_sync = datetime.now()

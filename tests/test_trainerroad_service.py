@@ -648,7 +648,7 @@ class TestMetricsExtraction:
         assert tss is None
 
 
-def _run_mutator_without_writing(filename, mutator, default=None):
+def _run_mutator_without_writing(filename, mutator, default=None, reset_if_corrupt=False):
     """Stand-in for JSONStorage.update: runs the mutator, skips disk I/O."""
     return True, mutator({} if default is None else default)
 

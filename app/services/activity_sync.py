@@ -179,7 +179,7 @@ def _record(container, result: Dict[str, Any]) -> None:
                     entry['last_success'] = result['finished_at']
                     entry['synced_through'] = result['end']
             return status
-        container.storage.update(SYNC_STATUS_FILE, mutate, default={})
+        container.storage.update(SYNC_STATUS_FILE, mutate, default={}, reset_if_corrupt=True)
     except Exception as e:
         logger.warning(f"Could not record sync status: {e}")
 

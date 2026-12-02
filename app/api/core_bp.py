@@ -12,6 +12,7 @@ Routes:
   GET    /api/csrf-token
 """
 
+import math
 import os
 import secrets
 from datetime import datetime
@@ -21,11 +22,16 @@ from flask import Blueprint, current_app, jsonify, request
 from flask_wtf.csrf import generate_csrf
 
 from app.extensions import limiter
+from src.json_storage import CorruptJSONError
 from src.secure_logger import SecureLogger
 
 logger = SecureLogger(__name__)
 
 bp = Blueprint('core', __name__, url_prefix='/api')
+
+# Saved ride plans (#668): newest kept first, capped; numbers sanity-bounded.
+_MAX_SAVED_PLANS = 200
+_PLAN_NUMBER_MAX = 1e7
 
 
 @bp.route('/csrf-token')
@@ -216,14 +222,23 @@ def save_plan():
     route_name = data.get('route_name', '')
     route_type = data.get('route_type', '')
     note = data.get('note', '')
-    distance = data.get('distance', 0)
-    duration = data.get('duration', 0)
-    elevation = data.get('elevation', 0)
-
     if not route_id:
         return jsonify({'status': 'error', 'message': 'route_id is required'}), 400
     if len(str(note)) > 500:
         return jsonify({'status': 'error', 'message': 'Note must be 500 characters or less'}), 400
+
+    # #668: these were stored as whatever JSON arrived (objects, strings, …).
+    numbers = {}
+    for field in ('distance', 'duration', 'elevation'):
+        value = data.get(field, 0)
+        if value is None:
+            value = 0
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not 0 <= value <= _PLAN_NUMBER_MAX):
+            return jsonify({'status': 'error',
+                            'message': f'{field} must be a non-negative number'}), 400
+        numbers[field] = value
+    distance, duration, elevation = numbers['distance'], numbers['duration'], numbers['elevation']
 
     plan = {
         'id': secrets.token_hex(8),
@@ -238,10 +253,16 @@ def save_plan():
     }
 
     def _add(plans):
-        plans.insert(0, plan)
-        return plans
+        if not isinstance(plans, list):
+            plans = []
+        # Newest first; the oldest fall off past the cap (#668).
+        return [plan] + plans[:_MAX_SAVED_PLANS - 1]
 
-    saved, _ = current_app.container.storage.update('saved_plans.json', _add, default=[])
+    try:
+        saved, _ = current_app.container.storage.update('saved_plans.json', _add, default=[])
+    except CorruptJSONError:
+        return jsonify({'status': 'error',
+                        'message': 'Saved plans file is unreadable; it was left untouched'}), 500
     if not saved:
         return jsonify({'status': 'error', 'message': 'Failed to save plan'}), 500
     return jsonify({'status': 'success', 'plan': plan}), 201
@@ -257,11 +278,17 @@ def delete_plan(plan_id):
 
     def _remove(plans):
         nonlocal found
-        remaining = [p for p in plans if p.get('id') != plan_id]
+        if not isinstance(plans, list):
+            plans = []
+        remaining = [p for p in plans if not (isinstance(p, dict) and p.get('id') == plan_id)]
         found = len(remaining) != len(plans)
         return remaining
 
-    saved, _ = current_app.container.storage.update('saved_plans.json', _remove, default=[])
+    try:
+        saved, _ = current_app.container.storage.update('saved_plans.json', _remove, default=[])
+    except CorruptJSONError:
+        return jsonify({'status': 'error',
+                        'message': 'Saved plans file is unreadable; it was left untouched'}), 500
 
     if not found:
         return jsonify({'status': 'error', 'message': 'Plan not found'}), 404

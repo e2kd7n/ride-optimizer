@@ -10,8 +10,10 @@ Provides thread-safe JSON file operations with:
 
 import json
 import os
+import shutil
 import sys
 import time
+from datetime import datetime
 from src.secure_logger import SecureLogger
 import threading
 from contextlib import contextmanager
@@ -21,7 +23,7 @@ if sys.platform != 'win32':
 else:
     import msvcrt
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 logger = SecureLogger(__name__)
 # Per-file in-process locks, keyed by resolved file path. Module-level (not
@@ -86,6 +88,10 @@ if sys.platform == 'win32':
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.01)
+
+
+class CorruptJSONError(ValueError):
+    """A JSON file exists but can't be parsed; JSONStorage.update() won't overwrite it (#668)."""
 
 
 def secure_chmod(path) -> None:
@@ -364,7 +370,7 @@ class JSONStorage:
             return False
 
     def update(self, filename: str, mutator: Callable[[Any], Any],
-               default: Any = None) -> tuple[bool, Any]:
+               default: Any = None, reset_if_corrupt: bool = False) -> tuple[bool, Any]:
         """
         Atomic read-modify-write under a single exclusive lock.
 
@@ -376,14 +382,22 @@ class JSONStorage:
         Args:
             filename: Name of JSON file (e.g., 'saved_plans.json')
             mutator: Called with the current contents (or ``default`` if the
-                file is missing/unreadable); returns the new contents to
-                persist. Exceptions from the mutator propagate and nothing
-                is written.
-            default: Value passed to the mutator when there is no readable
-                current state
+                file is missing); returns the new contents to persist.
+                Exceptions from the mutator propagate and nothing is written.
+            default: Value passed to the mutator when the file doesn't exist
+            reset_if_corrupt: What to do when the file exists but can't be
+                parsed. It is always copied aside first (see
+                _back_up_corrupt). False (the default) then raises
+                CorruptJSONError and writes nothing; True carries on with
+                ``default`` — only for logs and caches that can be rebuilt.
+                Before #668 every caller silently got ``default``, so e.g. a
+                recoverable saved_plans.json was replaced by ``[new_plan]``.
 
         Returns:
             Tuple of (write succeeded, data returned by the mutator)
+
+        Raises:
+            CorruptJSONError: the file is unreadable and reset_if_corrupt is False
         """
         filepath = self._validate_filename(filename)
 
@@ -393,13 +407,35 @@ class JSONStorage:
                 try:
                     with open(filepath, 'r') as f:
                         data = json.load(f)
-                except (json.JSONDecodeError, OSError) as e:
-                    logger.error(f"Error reading {filename} during update: {e}")
+                except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+                    backup = self._back_up_corrupt(filepath)
+                    logger.error(f"Error reading {filename} during update: {e} "
+                                 f"(copy kept as {backup.name if backup else 'n/a'})")
+                    if not reset_if_corrupt:
+                        raise CorruptJSONError(
+                            f"{filename} could not be read; refusing to overwrite it") from e
+                    data = default
 
             new_data = mutator(data)
             success = self._write_locked(filepath, new_data)
 
         return success, new_data
+
+    @staticmethod
+    def _back_up_corrupt(filepath: Path) -> Optional[Path]:
+        """Copy an unreadable file to ``<name>.corrupt-<timestamp>`` (0600).
+
+        Not a .json name, so list_files() and readers never pick it up.
+        """
+        backup = filepath.with_name(
+            f"{filepath.name}.corrupt-{datetime.now().strftime('%Y%m%dT%H%M%S%f')}")
+        try:
+            shutil.copy2(filepath, backup)
+            secure_chmod(backup)
+            return backup
+        except OSError as e:
+            logger.error(f"Could not back up corrupt {filepath.name}: {e}")
+            return None
 
     def exists(self, filename: str) -> bool:
         """
@@ -430,16 +466,19 @@ class JSONStorage:
         """
         # Validate filename - raises ValueError on security violations
         filepath = self._validate_filename(filename)
-        
-        try:
-            if filepath.exists():
-                filepath.unlink()
-                logger.info(f"Deleted {filename}")
-                return True
-            return False
-        except Exception as e:
-            logger.error(f"Error deleting {filename}: {e}")
-            return False
+
+        # Under the same lock as write()/update() (#668), so a delete can't
+        # land between another writer's read and its write.
+        with self._locked(filepath):
+            try:
+                if filepath.exists():
+                    filepath.unlink()
+                    logger.info(f"Deleted {filename}")
+                    return True
+                return False
+            except Exception as e:
+                logger.error(f"Error deleting {filename}: {e}")
+                return False
     
     def list_files(self) -> list[str]:
         """

@@ -426,9 +426,23 @@ class TestCacheManagement:
         new_acts = [Activity(id=3, name="New", type="Ride", distance=2000.0,
                              moving_time=600, elapsed_time=620, total_elevation_gain=20.0,
                              average_speed=3.0, max_speed=5.0)]
-        with pytest.raises(RuntimeError, match="refusing to overwrite"):
-            fetcher.cache_activities(new_acts, merge=True)
+        # JSONStorage.update() refuses before the mutator runs and keeps a
+        # copy aside (#668); either way the irreplaceable cache is untouched.
+        from src.json_storage import CorruptJSONError
+        for merge in (True, False):
+            with pytest.raises(CorruptJSONError, match="refusing to overwrite"):
+                fetcher.cache_activities(new_acts, merge=merge)
         assert fetcher.cache_path.read_text() == before
+        assert list(fetcher.cache_path.parent.glob(fetcher.cache_path.name + '.corrupt-*'))
+
+    def test_gear_backfill_never_writes_null_over_corrupt_cache(self, fetcher):
+        """#668: the backfill mutator returns its input unchanged when it's
+        falsy, so a corrupt cache used to be overwritten with `null`."""
+        fetcher.cache_path.write_text('{"activities": [')
+        from src.json_storage import CorruptJSONError
+        with pytest.raises(CorruptJSONError):
+            fetcher._storage.update(fetcher._cache_filename, lambda cur: cur, default=None)
+        assert fetcher.cache_path.read_text() == '{"activities": ['
 
     def test_cache_activities_update_existing(self, fetcher):
         self._write_cache(fetcher.cache_path, age_days=0, activities=[

@@ -66,26 +66,30 @@ class SettingsService:
 
         Returns the full settings dict after the update.
         """
-        current = self.storage.read(SETTINGS_FILENAME, default={})
-        if not isinstance(current, dict):
-            current = {}
+        def _apply(current):
+            if not isinstance(current, dict):
+                current = {}
+            # Only accept known keys with basic type validation
+            for key, default_val in DEFAULT_SETTINGS.items():
+                if key in partial:
+                    value = partial[key]
+                    # Type-check: bool before int (bool is subclass of int in Python)
+                    if isinstance(default_val, bool):
+                        if isinstance(value, bool):
+                            current[key] = value
+                    elif isinstance(default_val, int):
+                        if isinstance(value, int) and not isinstance(value, bool):
+                            current[key] = value
+                    elif isinstance(default_val, str):
+                        if isinstance(value, str) and len(value) <= 50:
+                            current[key] = value
+            return current
 
-        # Only accept known keys with basic type validation
-        for key, default_val in DEFAULT_SETTINGS.items():
-            if key in partial:
-                value = partial[key]
-                # Type-check: bool before int (bool is subclass of int in Python)
-                if isinstance(default_val, bool):
-                    if isinstance(value, bool):
-                        current[key] = value
-                elif isinstance(default_val, int):
-                    if isinstance(value, int) and not isinstance(value, bool):
-                        current[key] = value
-                elif isinstance(default_val, str):
-                    if isinstance(value, str) and len(value) <= 50:
-                        current[key] = value
-
-        self.storage.write(SETTINGS_FILENAME, current)
+        # One locked read-modify-write (#668): two concurrent saves no longer
+        # both read the old file and drop each other's change. A corrupt file
+        # is copied aside and settings start over from defaults, as before.
+        _, current = self.storage.update(SETTINGS_FILENAME, _apply, default={},
+                                         reset_if_corrupt=True)
 
         # Return merged with defaults
         merged = deepcopy(DEFAULT_SETTINGS)

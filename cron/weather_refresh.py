@@ -24,6 +24,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from src.json_storage import JSONStorage
+from src.job_history import append_job_record
 from src.logging_config import PIISanitizingFilter
 from src.secure_logger import SecureLogger
 
@@ -63,10 +64,7 @@ def _record_job(storage, status, start_time, result=None, error=None):
         job_record['error'] = error
 
     try:
-        history = storage.read('job_history.json', default={'jobs': []})
-        history['jobs'].append(job_record)
-        history['jobs'] = history['jobs'][-100:]
-        storage.write('job_history.json', history)
+        append_job_record(storage, job_record)
     except Exception as save_error:
         logger.error(f"Failed to save job history: {save_error}")
     return job_record

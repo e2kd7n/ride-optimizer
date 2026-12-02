@@ -22,6 +22,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from src.json_storage import JSONStorage
+from src.job_history import append_job_record
 from src.config_manager import ConfigManager
 from src.logging_config import PIISanitizingFilter
 from src.ntfy_notifier import NtfyNotifier
@@ -344,10 +345,7 @@ def main():
         }
         
         # Save job history
-        history = storage.read('job_history.json', default={'jobs': []})
-        history['jobs'].append(job_record)
-        history['jobs'] = history['jobs'][-100:]
-        storage.write('job_history.json', history)
+        append_job_record(storage, job_record)
         
         if overall_status == 'healthy':
             logger.info(f"Health check: healthy ({_summary(checks)})")
