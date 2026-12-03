@@ -127,7 +127,7 @@ Recommendation: Favorable wind conditions
 Run the analysis just before your commute for the most accurate recommendations:
 
 ```bash
-python main.py --analyze
+python -m legacy.main --analyze
 ```
 
 ### 2. Consider Time of Day

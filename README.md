@@ -211,8 +211,7 @@ ride-optimizer/
 ├── tests/               # pytest suite, plus JS tests under tests/js/
 ├── docs/                # guides, deployment, design, analysis
 ├── plans/               # implementation plans by version
-├── legacy/              # PDF report generator for the old CLI
-└── main.py              # deprecated CLI; not used by the web app
+└── legacy/              # deprecated CLI (main.py, optimizer, PDF reports); not used by the web app
 ```
 
 ### API
@@ -287,8 +286,9 @@ the design system. UI work follows the
 
 ### Legacy CLI
 
-`main.py` is the original command-line analyzer (`--auth`, `--fetch`, `--analyze`). It still
+`legacy/main.py` is the original command-line analyzer (`--auth`, `--fetch`, `--analyze`). It still
 works for offline analysis and HTML/PDF reports, but it is deprecated and gets no new features.
+Run it from the repository root with `python -m legacy.main --help`.
 PDF export needs `weasyprint` and `qrcode` installed by hand.
 
 ## Troubleshooting

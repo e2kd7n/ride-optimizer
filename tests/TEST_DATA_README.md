@@ -46,7 +46,7 @@ If production data was lost, you can recover it by:
 
 1. **Re-fetch from Strava** (recommended):
    ```bash
-   python3 main.py --fetch
+   python -m legacy.main --fetch
    ```
 
 2. **Restore from backup** (if available):

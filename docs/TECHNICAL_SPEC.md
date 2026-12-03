@@ -70,7 +70,9 @@ ride-optimizer/
 │   ├── weather_fetcher.py     # Weather API
 │   └── ...
 ├── legacy/                    # CLI-only, non-production code
-│   └── report_generator.py    # PDF/QR reports for deprecated main.py path
+│   ├── main.py                # deprecated CLI (python -m legacy.main)
+│   ├── optimizer.py           # RouteOptimizer, used only by the CLI
+│   └── report_generator.py    # PDF/QR reports for the CLI
 └── data/                      # JSON storage
     ├── route_groups.json
     ├── favorite_routes.json
@@ -385,7 +387,7 @@ class RouteMetrics:
 
 ---
 
-## 5. Optimizer Module (`optimizer.py`)
+## 5. Optimizer Module (`legacy/optimizer.py`)
 
 ### Purpose
 Score and rank routes based on multiple criteria.
@@ -683,7 +685,7 @@ units:
 
 ---
 
-## 9. Main Entry Point (`main.py`)
+## 9. Main Entry Point (`legacy/main.py`)
 
 ### Command-Line Interface
 
@@ -1589,10 +1591,10 @@ except NetworkError as e:
 **When to Use:**
 ```bash
 # Small dataset (<50 routes): Sequential is faster
-python main.py --analyze
+python -m legacy.main --analyze
 
 # Large dataset (>100 routes): Parallel helps
-python main.py --analyze --parallel 4
+python -m legacy.main --analyze --parallel 4
 ```
 
 ### Memory Management
@@ -1694,17 +1696,17 @@ cp .env.example .env
 # Edit .env with your Strava API credentials
 
 # 3. Authenticate
-python main.py --auth
+python -m legacy.main --auth
 
 # 4. Fetch and analyze
-python main.py --fetch --analyze
+python -m legacy.main --fetch --analyze
 ```
 
 ### Maintenance
 
 **Weekly:**
-- Fetch new activities: `python main.py --fetch`
-- Re-run analysis: `python main.py --analyze`
+- Fetch new activities: `python -m legacy.main --fetch`
+- Re-run analysis: `python -m legacy.main --analyze`
 
 **Monthly:**
 - Clear old caches: `rm cache/*.json`

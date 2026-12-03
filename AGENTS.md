@@ -17,7 +17,7 @@ Please also refer to CLAUDE.md for direction. In the event of a conflict - expla
 **THE PRODUCT IS A WEB APPLICATION. Period.**
 
 - ✅ **Active System:** `launch.py` (CLI entry, port 8083) → `app/factory.py` → `app/api/*_bp.py` + `templates/*.html` (Jinja-rendered pages) + `static/js`, `static/css` + `app/services/`
-- ❌ **Deprecated System:** `main.py` (CLI-only data analysis; do not extend for web features)
+- ❌ **Deprecated System:** `legacy/main.py` (CLI-only data analysis; do not extend for web features)
 
 ### Where to Make Changes
 
@@ -44,7 +44,7 @@ launch.py                   # CLI entry point only
 
 #### ❌ NEVER EDIT THESE FOR UI/UX (WRONG):
 ```
-main.py                     # CLI tool - not for UI work
+legacy/main.py              # CLI tool - not for UI work
 ```
 
 ### The Epic #237 Mistake (May 2026) — historical, architecture has since changed
@@ -71,7 +71,7 @@ today's `templates/` directory.
 2. Is it client-side behavior/styling? → Edit `static/js/*.js` / `static/css/main.css`
 3. Is it for API endpoints? → Edit the relevant `app/api/*_bp.py` Blueprint
 4. Is it for business logic? → Edit `app/services/`
-5. Is it for CLI data analysis? → Edit `main.py` and `src/*.py`
+5. Is it for CLI data analysis? → Edit `legacy/main.py` and `src/*.py`
 
 ### Web App Architecture (ACTIVE)
 
@@ -111,7 +111,7 @@ data/*.json (cached data)
 ```
 User Terminal
     ↓
-main.py --analyze
+python -m legacy.main --analyze
     ↓
 Uses: src/*.py (analysis logic)
     ↓
@@ -212,7 +212,7 @@ After marking any task complete:
 - **Validation on startup**: Config validates all required env vars exist before proceeding
 
 ### macOS-Specific
-- **Homebrew lib path**: `main.py` adds `/opt/homebrew/lib` to `DYLD_LIBRARY_PATH` for WeasyPrint
+- **Homebrew lib path**: `legacy/main.py` adds `/opt/homebrew/lib` to `DYLD_LIBRARY_PATH` for WeasyPrint
 - **Python 3.9+**: Project requires Python 3.9+ (specified in `pyrightconfig.json`)
 
 ### Data Model Quirks
@@ -222,9 +222,9 @@ After marking any task complete:
 - **Polyline encoding**: Routes use encoded polyline strings, decode with `polyline.decode()`
 
 ### Commands
-- **Auth first time**: `python main.py --auth` (opens browser, starts local server on port 8000)
+- **Auth first time**: `python -m legacy.main --auth` (opens browser, starts local server on port 8000)
 - **Fetch with date range**: When both `--from-date` and `--to-date` specified, `--limit` is ignored (fetches ALL in range)
-- **Parallel analysis**: `python main.py --analyze --parallel 4` (1-8 workers)
+- **Parallel analysis**: `python -m legacy.main --analyze --parallel 4` (1-8 workers)
 - **Run tests**: `./scripts/run-tests.sh [all|unit|integration|coverage|quick]`
 
 ## Issue Management (Project-Specific)

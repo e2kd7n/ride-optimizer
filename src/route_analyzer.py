@@ -175,7 +175,7 @@ class RouteAnalyzer:
             stop_check: Optional callable() → bool; returns True when caller wants early exit
             interactive: If True, background geocoding prompts for approval on stdin and
                 opens a Terminal.app window (macOS) to show progress. Only appropriate for
-                the CLI entry point (main.py) running attached to a real terminal — the web
+                the legacy CLI (legacy/main.py) running attached to a real terminal — the web
                 service always constructs with the default False so a server-side analysis
                 run never pops up desktop windows or blocks on stdin.
             enable_geocoding: Overrides the `route_analysis.enable_geocoding` config value
@@ -1088,7 +1088,7 @@ class RouteAnalyzer:
         )
         self._geocoding_thread.start()
 
-        # Only pop open a desktop terminal window for the interactive CLI (main.py).
+        # Only pop open a desktop terminal window for the interactive legacy CLI (legacy/main.py).
         # The web service constructs RouteAnalyzer with interactive=False so a server-side
         # analysis run never spawns Terminal.app windows on the host running it.
         if self.interactive:
@@ -1531,13 +1531,13 @@ end tell
                         f.write(f"✅ Geocoded names migrated to web app.\n")
                         f.write(f"\n📋 TO SEE UPDATED ROUTE NAMES:\n")
                         f.write(f"   • Refresh your web dashboard - names are already updated!\n")
-                        f.write(f"   • Or re-run: python main.py --analyze\n")
+                        f.write(f"   • Or re-run: python -m legacy.main --analyze\n")
                     else:
                         f.write(f"\n📋 TO SEE UPDATED ROUTE NAMES IN WEB APP:\n")
                         f.write(f"   1. Run: python3 scripts/migrate_cache_to_json_storage.py\n")
                         f.write(f"   2. Refresh your web dashboard\n")
                         f.write(f"\n📋 TO SEE UPDATED ROUTE NAMES IN CLI REPORT:\n")
-                        f.write(f"   • Re-run: python main.py --analyze\n")
+                        f.write(f"   • Re-run: python -m legacy.main --analyze\n")
                     f.write(f"\n💡 The cache has been updated, so the next run will be fast!\n")
                     f.write(f"{'='*70}\n")
             except OSError as e:

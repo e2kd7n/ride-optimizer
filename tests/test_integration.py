@@ -12,7 +12,7 @@ from src.config_manager import ConfigManager
 from src.data_fetcher import Activity, StravaDataFetcher
 from src.location_finder import LocationFinder
 from src.route_analyzer import RouteAnalyzer
-from src.optimizer import RouteOptimizer
+from legacy.optimizer import RouteOptimizer
 from legacy.report_generator import ReportGenerator
 
 

@@ -14,7 +14,7 @@ Utility scripts, test harnesses, and automation tools. Run Python scripts from t
 ## Testing & Validation
 
 - **test_imports.py** — quick syntax check across `app/`, `src/`, and the entry points
-  (`launch.py`, `wsgi.py`, `main.py`), useful before installing dependencies.
+  (`launch.py`, `wsgi.py`, `legacy/`), useful before installing dependencies.
 - **verify_dependencies.py** — confirm required third-party packages are installed.
 - **run-tests.sh** / **run_tests.py** — pytest test runner (`./scripts/run-tests.sh [all|unit|integration|coverage|quick|watch]`).
   The `.sh` file is a thin cross-platform-friendly wrapper; `run_tests.py` is the source of truth.
@@ -23,7 +23,7 @@ Utility scripts, test harnesses, and automation tools. Run Python scripts from t
 ## Data & Migration
 
 - **migrate_cache_to_json_storage.py** — copy geocoded route names from the CLI's
-  `cache/route_groups_cache.json` (produced by `main.py --analyze` with geocoding enabled) into the
+  `cache/route_groups_cache.json` (produced by `python -m legacy.main --analyze` with geocoding enabled) into the
   web app's `data/route_groups.json`. Needed because the web/cron analysis pipeline runs with
   geocoding disabled (Nominatim rate limits) — see `AnalysisService`.
 - **set_rate_limit_block.py** — manually write a geocoding rate-limit block file when Nominatim has
@@ -63,7 +63,7 @@ Utility scripts, test harnesses, and automation tools. Run Python scripts from t
 
 ## Archive
 
-`archive/cli-legacy/` holds scripts from the pre-web-platform CLI era (`main.py` + `src/`-only
+`archive/cli-legacy/` holds scripts from the pre-web-platform CLI era (`legacy/main.py` + `src/`-only
 structure) that no longer apply to the current Flask `app/` architecture. See its README for details.
 
 ---

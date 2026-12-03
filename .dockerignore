@@ -38,7 +38,8 @@ archive/
 
 # Deprecated CLI tools
 scripts/
-main.py
+legacy/main.py
+legacy/optimizer.py
 
 # Data and cache (will be mounted as volumes)
 data/*

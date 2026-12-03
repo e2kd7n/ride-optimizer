@@ -232,10 +232,10 @@ Before running QA tests:
 3. **Ensure data is available**:
    ```bash
    # Fetch activities from Strava
-   python main.py --fetch --limit 100
+   python -m legacy.main --fetch --limit 100
    
    # Run analysis
-   python main.py --analyze
+   python -m legacy.main --analyze
    ```
 
 ## Integration with CI/CD
@@ -314,8 +314,8 @@ ls config/config.yaml
 ### Tests Fail with "No activities found"
 **Solution**: Fetch and analyze data first:
 ```bash
-python main.py --fetch --limit 100
-python main.py --analyze
+python -m legacy.main --fetch --limit 100
+python -m legacy.main --analyze
 ```
 
 ### Response Time Tests Fail

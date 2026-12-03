@@ -12,12 +12,14 @@ FOR WEB APP UI/UX WORK:
 - Edit launch.py for API endpoints
 - Edit app/services/ for business logic
 
-This CLI tool (main.py) is only for:
+This CLI tool (legacy/main.py) is only for:
 - Data fetching from Strava API
 - Route analysis and optimization
 - Generating static reports for personal use
 
 The product vision is a WEB APPLICATION (launch.py), not a CLI tool.
+
+Run it from the repository root: python -m legacy.main --help
 
 ---
 
@@ -54,6 +56,10 @@ if platform.system() == 'Darwin':  # macOS
         if homebrew_lib not in dyld_path:
             os.environ['DYLD_LIBRARY_PATH'] = f"{homebrew_lib}:{dyld_path}"
 
+# Imports below are repo-root-relative (src.*, legacy.*); make a direct
+# `python legacy/main.py` work as well as `python -m legacy.main`.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from tqdm import tqdm
 
 from src.config_manager import load_config
@@ -62,7 +68,7 @@ from src.auth_secure import SecureStravaAuthenticator, get_authenticated_client,
 from src.data_fetcher import StravaDataFetcher
 from src.location_finder import LocationFinder
 from src.route_analyzer import RouteAnalyzer
-from src.optimizer import RouteOptimizer
+from legacy.optimizer import RouteOptimizer
 from src.visualizer import RouteVisualizer
 from legacy.report_generator import ReportGenerator
 from src.long_ride_analyzer import LongRideAnalyzer
@@ -125,7 +131,7 @@ def show_cache_stats():
     
     if not cache_file.exists():
         print("❌ No cached activities found.")
-        print("   Run: python main.py --fetch")
+        print("   Run: python -m legacy.main --fetch")
         return
     
     print("\n" + "="*70)
@@ -981,38 +987,38 @@ def main():
         epilog="""
 Examples:
   # First time setup
-  python main.py --auth
-  python main.py --fetch --analyze
+  python -m legacy.main --auth
+  python -m legacy.main --fetch --analyze
   
   # Show cached activity statistics
-  python main.py --stats
+  python -m legacy.main --stats
   
   # Fetch most recent 100 activities and analyze
-  python main.py --fetch --limit 100 --analyze
+  python -m legacy.main --fetch --limit 100 --analyze
   
   # Fetch activities from a specific date onwards
-  python main.py --fetch --from-date 2023-01-01 --analyze
+  python -m legacy.main --fetch --from-date 2023-01-01 --analyze
   
   # Fetch activities within a date range
-  python main.py --fetch --from-date 2023-01-01 --to-date 2023-12-31 --analyze
+  python -m legacy.main --fetch --from-date 2023-01-01 --to-date 2023-12-31 --analyze
   
   # Replace cache completely (WARNING: loses existing data)
-  python main.py --fetch --replace-cache --analyze
+  python -m legacy.main --fetch --replace-cache --analyze
   
   # Re-analyze with cached data
-  python main.py --analyze
+  python -m legacy.main --analyze
   
   # Force full reanalysis (auto-enables --analyze)
-  python main.py --force-reanalysis
+  python -m legacy.main --force-reanalysis
   
   # Use parallel processing (auto-enables --analyze)
-  python main.py --parallel 4
+  python -m legacy.main --parallel 4
   
   # Generate PDF report (auto-enables --analyze)
-  python main.py --pdf
+  python -m legacy.main --pdf
   
   # Combine options
-  python main.py --force-reanalysis --parallel 4 --pdf
+  python -m legacy.main --force-reanalysis --parallel 4 --pdf
         """
     )
     

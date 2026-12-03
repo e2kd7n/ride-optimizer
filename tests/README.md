@@ -167,7 +167,7 @@ pytest --cache-clear
 
 Planned test coverage improvements:
 
-1. **optimizer.py** - Route optimization and scoring tests
+1. **legacy/optimizer.py** - Route optimization and scoring tests
 2. **weather_fetcher.py** - Weather API integration tests
 3. **visualizer.py** - Map generation tests
 4. **report_generator.py** - Report generation tests

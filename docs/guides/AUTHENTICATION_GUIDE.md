@@ -26,7 +26,7 @@ STRAVA_CLIENT_SECRET=your_client_secret
 
 **Run:**
 ```bash
-python3 main.py --auth
+python -m legacy.main --auth
 ```
 
 This will:

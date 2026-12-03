@@ -7,14 +7,14 @@ Copyright (c) 2024-2026 e2kd7n
 Licensed under the MIT License - see LICENSE file for details.
 """
 
-from .secure_logger import SecureLogger
+from src.secure_logger import SecureLogger
 from typing import List, Tuple, Dict, Any
 
 import numpy as np
 
-from .route_analyzer import RouteGroup, RouteMetrics
-from .weather_fetcher import WeatherFetcher, WindImpactCalculator
-from .units import UnitConverter
+from src.route_analyzer import RouteGroup, RouteMetrics
+from src.weather_fetcher import WeatherFetcher, WindImpactCalculator
+from src.units import UnitConverter
 
 logger = SecureLogger(__name__)
 
@@ -94,7 +94,7 @@ class RouteOptimizer:
             else:
                 consistency_score = 0
             
-            from .route_analyzer import RouteMetrics
+            from src.route_analyzer import RouteMetrics
             self.metrics[group.id] = RouteMetrics(
                 avg_duration=avg_duration,
                 std_duration=std_duration,

@@ -12,7 +12,7 @@ from pathlib import Path
 def check_syntax(file_path):
     """Check if a Python file has valid syntax."""
     try:
-        with open(file_path, 'r') as f:
+        with open(file_path, 'r', encoding='utf-8') as f:
             code = f.read()
         ast.parse(code)
         return True, None
@@ -26,11 +26,13 @@ def main():
 
     print("Checking Python files for syntax errors...\n")
 
-    # Check all Python files across the web app (app/, src/) plus the entry points
+    # Check all Python files across the web app (app/, src/), the legacy CLI
+    # (legacy/) and the entry points
     python_files = (
         list(Path('src').glob('*.py'))
         + list(Path('app').rglob('*.py'))
-        + [Path('launch.py'), Path('wsgi.py'), Path('main.py')]
+        + list(Path('legacy').glob('*.py'))
+        + [Path('launch.py'), Path('wsgi.py')]
     )
 
     for file_path in python_files:
