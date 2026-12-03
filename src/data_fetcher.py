@@ -8,6 +8,7 @@ Licensed under the MIT License - see LICENSE file for details.
 """
 
 import json
+import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,7 +23,7 @@ from src.json_storage import JSONStorage, secure_chmod
 logger = SecureLogger(__name__)
 
 
-@dataclass
+@dataclass(slots=True)   # ~8k of these live in the worker (#655)
 class Activity:
     """Represents a Strava activity."""
     id: int
@@ -214,6 +215,40 @@ def _parse_activity_start(activity: Activity) -> Optional[datetime]:
         except ValueError:
             return None
     return dt.replace(tzinfo=None)
+
+
+_HEADER_SCAN_BYTES = 1 << 16
+
+
+def read_cache_header(path) -> Optional[Dict[str, Any]]:
+    """{'timestamp', 'count'} of an activities.json without parsing it (#655).
+
+    Both writers put `timestamp` and `count` ahead of the `activities` list,
+    so they are in the first few bytes; checking cache age or size no longer
+    parses ~75 MB. Falls back to a full parse when they aren't there. None
+    if the file is missing or unreadable.
+    """
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(_HEADER_SCAN_BYTES).decode('utf-8', 'ignore')
+    except OSError:
+        return None
+    cut = head.find('"activities"')
+    if cut >= 0:
+        prefix = head[:cut]
+        ts = re.search(r'"timestamp"\s*:\s*"([^"]*)"', prefix)
+        count = re.search(r'"count"\s*:\s*(\d+)', prefix)
+        if ts and count:
+            return {'timestamp': ts.group(1), 'count': int(count.group(1))}
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, list):
+        return {'timestamp': None, 'count': len(data)}
+    return {'timestamp': data.get('timestamp'),
+            'count': data.get('count', len(data.get('activities', [])))}
 
 
 def _garmin_utc_iso(value: Optional[str]) -> Optional[str]:
@@ -633,13 +668,11 @@ class StravaDataFetcher:
         Returns:
             True if cache is valid, False otherwise
         """
-        if not self.cache_path.exists():
+        header = read_cache_header(self.cache_path)
+        if not header or not header.get('timestamp'):
             return False
-        
-        with open(self.cache_path, 'r') as f:
-            cache_data = json.load(f)
-        
-        cache_time = datetime.fromisoformat(cache_data['timestamp'])
+
+        cache_time = datetime.fromisoformat(header['timestamp'])
         cache_duration = timedelta(days=self.config.get('data_fetching.cache_duration_days', 7))
         
         return datetime.now() - cache_time < cache_duration
@@ -651,13 +684,12 @@ class StravaDataFetcher:
         Returns:
             Age of cache in days, or 0 if cache doesn't exist
         """
-        if not self.cache_path.exists():
+        header = read_cache_header(self.cache_path)
+        if not header or not header.get('timestamp'):
             return 0.0
-        
+
         try:
-            with open(self.cache_path, 'r') as f:
-                cache_data = json.load(f)
-            cache_time = datetime.fromisoformat(cache_data['timestamp'])
+            cache_time = datetime.fromisoformat(header['timestamp'])
             age = datetime.now() - cache_time
             return age.total_seconds() / 86400  # Convert to days
         except Exception as e:

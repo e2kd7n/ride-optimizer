@@ -68,7 +68,11 @@ class AnalysisService:
         self._data_fetcher = None
         self._cache_fetcher = None
 
+        # Only set during a run (in the analysis process, #657); readers go
+        # through _activity_list(), which falls back to the worker's shared
+        # copy of activities.json (#655).
         self._activities: Optional[List[Activity]] = None
+        self._activities_count: int = 0
         self._route_groups: Optional[List[RouteGroup]] = None
         self._long_rides: Optional[List[LongRide]] = None
         self._home_location: Optional[Location] = None
@@ -195,9 +199,10 @@ class AnalysisService:
                     logger.warning(f"Could not deserialize long rides (stale format?): {deser_err}")
                     self._long_rides = long_rides_data['long_rides']
             
-            # Load activities count (we don't cache full activity objects)
-            if status_data.get('activities_count'):
-                logger.info(f"Cache contains {status_data['activities_count']} activities")
+            # Activities themselves come from the shared cache (#655).
+            self._activities_count = status_data.get('activities_count') or 0
+            if self._activities_count:
+                logger.info(f"Cache contains {self._activities_count} activities")
             
             self._cache_loaded = True
             logger.info("Cache loaded successfully")
@@ -405,7 +410,17 @@ class AnalysisService:
         if not isinstance(result, dict) or result.get('status') in ('stopped', 'error'):
             for name, value in previous.items():
                 setattr(self, name, value)
+        elif self._activities is not None:
+            self._activities_count = len(self._activities)
         return result
+
+    def _activity_list(self) -> List[Activity]:
+        """This run's activities, else the worker's shared parsed copy of
+        activities.json (read-only; see app/api/activity_cache.py)."""
+        if self._activities is not None:
+            return self._activities
+        from app.api.activity_cache import load_cached_activities
+        return load_cached_activities()
 
     def _run_full_analysis(self, force_refresh: bool = False, skip_strava_fetch: bool = False,
                            after: Optional[datetime] = None, before: Optional[datetime] = None,
@@ -674,7 +689,7 @@ class AnalysisService:
         return {
             'has_data': has_data,
             'last_analysis': self._last_analysis_time.isoformat() if self._last_analysis_time else None,
-            'activities_count': len(self._activities) if self._activities else 0,
+            'activities_count': len(self._activities) if self._activities else self._activities_count,
             'route_groups_count': len(self._route_groups) if self._route_groups else 0,
             'long_rides_count': len(self._long_rides) if self._long_rides else 0,
             'data_age_hours': data_age_hours,
@@ -706,10 +721,10 @@ class AnalysisService:
         Get all activities.
         
         Returns:
-            List of Activity objects, or empty list if no data has been fetched
+            List of Activity objects (shared; don't mutate), or empty list if
+            no data has been fetched
         """
-        self._load_from_cache()
-        return self._activities if self._activities else []
+        return self._activity_list()
 
     def find_group_rides_for_day(self, target_weekday: int,
                                  min_duration_minutes: int = 0,
@@ -731,7 +746,9 @@ class AnalysisService:
         import re
 
         self._load_from_cache()
-        activities = self._activities or []
+        # The worker never holds _activities (the analysis runs in its own
+        # process, #657), so this used to see no rides at all (#655).
+        activities = self._activity_list()
 
         commute_directions = set()
         if self._route_groups:

@@ -19,7 +19,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import polyline as polyline_codec
@@ -844,11 +844,30 @@ def _mask_to_runs(mask: np.ndarray, min_tx: int, min_ty: int) -> List[List[int]]
     ]
 
 
+
+_RIDE_TYPES = frozenset({"Ride", "EBikeRide", "GravelRide", "MountainBikeRide"})
+
+
+def _field(activity, name):
+    """An activity field from either a cached dict or an Activity object."""
+    if isinstance(activity, dict):
+        return activity.get(name)
+    return getattr(activity, name, None)
+
+
 class CoverageTracker:
     """Compute tile coverage from Strava activity GPS data."""
 
-    def __init__(self, config):
+    def __init__(self, config, activities_source: Optional[Callable[[], list]] = None):
+        """activities_source: optional callable returning the activity list
+        (Activity objects or dicts). The web app passes the worker's shared
+        parsed copy (#655), which follows activities.json by mtime; without
+        it the tracker parses the file itself and keeps the rides."""
         self.config = config
+        self._activities_source = activities_source
+        # (source list, its rides) — the source list is replaced, not
+        # mutated, when the file changes, so identity says it's current.
+        self._rides_memo: Optional[Tuple[list, list]] = None
         self.zoom = config.get("exploration.tile_zoom_level", TILE_ZOOM)
         self.cache_dir = Path("data/cache")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -907,10 +926,19 @@ class CoverageTracker:
     # Activity loading
     # ------------------------------------------------------------------
 
-    def _load_activities(self) -> List[dict]:
-        """Load cached Strava activities (lazy, cached in memory per process)."""
+    def _load_activities(self) -> list:
+        """Ride activities for coverage (Activity objects or dicts)."""
         if self._activities_cache is not None:
             return self._activities_cache
+        if self._activities_source is not None:
+            source = self._activities_source() or []
+            memo = self._rides_memo
+            if memo is not None and memo[0] is source:
+                return memo[1]
+            rides = [a for a in source
+                     if _field(a, "type") in _RIDE_TYPES or _field(a, "sport_type") in _RIDE_TYPES]
+            self._rides_memo = (source, rides)
+            return rides
 
         path = Path("data/cache/activities.json")
         if not path.exists():
@@ -923,10 +951,9 @@ class CoverageTracker:
                 data = json.load(f)
 
             activities = data if isinstance(data, list) else data.get("activities", [])
-            ride_types = {"Ride", "EBikeRide", "GravelRide", "MountainBikeRide"}
             activities = [
                 a for a in activities
-                if a.get("type") in ride_types or a.get("sport_type") in ride_types
+                if a.get("type") in _RIDE_TYPES or a.get("sport_type") in _RIDE_TYPES
             ]
             logger.info("Loaded %d ride activities for coverage analysis", len(activities))
             self._activities_cache = activities
@@ -936,9 +963,9 @@ class CoverageTracker:
 
         return self._activities_cache
 
-    def _decode_activity_coords(self, activity: dict) -> List[Tuple[float, float]]:
+    def _decode_activity_coords(self, activity) -> List[Tuple[float, float]]:
         """Decode an activity's polyline to a list of (lat, lon) tuples."""
-        encoded = activity.get("polyline")
+        encoded = _field(activity, "polyline")
         if not encoded:
             return []
         try:
@@ -1102,7 +1129,7 @@ class CoverageTracker:
             index = _make_tile_index((), ())
 
         activities = self._load_activities()
-        current_ids = {a.get("id") for a in activities if a.get("id") is not None}
+        current_ids = {i for i in (_field(a, "id") for a in activities) if i is not None}
         # An empty load (missing/unreadable activities.json — _load_activities
         # returns [] for both) is not "every activity was deleted": keep the
         # index rather than wiping it.
@@ -1120,7 +1147,7 @@ class CoverageTracker:
             decoded_count = 0
             new_tiles = set(index["tiles"])
             for act in activities:
-                if act.get("id") not in new_ids:
+                if _field(act, "id") not in new_ids:
                     continue
                 coords = self._decode_activity_coords(act)
                 decoded_count += 1
@@ -1777,6 +1804,7 @@ class CoverageTracker:
         use hard_invalidate_caches() instead.
         """
         self._activities_cache = None
+        self._rides_memo = None
         self._clear_tile_index_cache()
         logger.info("Coverage caches soft-invalidated (in-memory only)")
 

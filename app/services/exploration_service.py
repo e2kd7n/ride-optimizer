@@ -89,7 +89,9 @@ class ExplorationService:
 
     def __init__(self):
         self.config = ConfigManager.get_instance()
-        self._tracker = CoverageTracker(self.config)
+        from app.api.activity_cache import load_cached_activities
+        # The worker's one parsed copy of activities.json (#655).
+        self._tracker = CoverageTracker(self.config, activities_source=load_cached_activities)
         # Route memoization: {(waypoints_key, profile): (result_dict, expires_at)}
         # Guarded by _route_cache_lock (#577) — self._route_semaphore allows
         # up to ors_max_concurrent_calls computations to run at once, so a

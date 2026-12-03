@@ -174,18 +174,11 @@ def trigger_fetch():
 
     def _run():
         try:
-            import json as _json
-            from pathlib import Path as _Path
+            from src.data_fetcher import read_cache_header
 
-            cache_path = _Path('data/cache/activities.json')
-            pre_fetch_count = 0
-            if cache_path.exists():
-                try:
-                    with open(cache_path) as f:
-                        raw = _json.load(f)
-                    pre_fetch_count = raw.get('count', len(raw.get('activities', [])))
-                except Exception:
-                    pass
+            # Header only: no full parse of activities.json just for a count (#655).
+            header = read_cache_header('data/cache/activities.json') or {}
+            pre_fetch_count = header.get('count') or 0
 
             def _progress(count):
                 jobs.fetch.update(fetched=count,
