@@ -40,6 +40,11 @@ _THREAD_LOCKS_GUARD = threading.Lock()
 _READ_CACHE: dict[str, tuple] = {}
 _READ_CACHE_GUARD = threading.Lock()
 
+# Large machine-only caches are written without indentation (#656): it was
+# a sizeable share of their bytes and parse time. Small files stay indented
+# so they remain readable on disk.
+COMPACT_FILES = frozenset({'activities.json', 'route_groups.json', 'long_rides.json'})
+
 
 if sys.platform == 'win32':
     def _msvcrt_lock_blocking(fd: int) -> None:
@@ -343,7 +348,10 @@ class JSONStorage:
 
         try:
             with open(temp_path, 'w') as f:
-                json.dump(data, f, indent=2, default=str)
+                if filepath.name in COMPACT_FILES:
+                    json.dump(data, f, separators=(',', ':'), default=str)
+                else:
+                    json.dump(data, f, indent=2, default=str)
                 f.flush()
                 os.fsync(f.fileno())
 

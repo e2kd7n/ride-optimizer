@@ -44,6 +44,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import reference  # noqa: E402
+from src.geometry_codec import coords_from  # noqa: E402
 
 DIRECTIONS = ('home_to_work', 'work_to_home')
 
@@ -62,7 +63,7 @@ def load_snapshot(path):
                 rides[aid] = dict(
                     activity_id=aid,
                     direction=g['direction'],
-                    coordinates=[tuple(p) for p in r['coordinates']],
+                    coordinates=coords_from(r),
                     distance=float(r.get('distance') or 0.0),
                     duration=int(r.get('duration') or 0),
                     elevation_gain=float(r.get('elevation_gain') or 0.0),

@@ -701,7 +701,9 @@ class RouteAnalyzer:
         2. possible_match_pairs rules out, exactly and cheaply, the pairs that
            can't match; only the rest need the slow exact metric.
         3. Uncached metrics are computed (in parallel when worthwhile).
-        4. _cluster_by_centres groups the routes from the match graph.
+        4. route_comparison.cluster_by_centres groups the routes from the match graph
+           (Butina clustering; with routes sorted by activity ID the result
+           doesn't depend on input order, #614).
 
         Routes are sorted by activity ID first, so the result doesn't depend on
         input order. Returns [] if stop_check ends the run early.
@@ -738,16 +740,18 @@ class RouteAnalyzer:
         groups = []
         for direction, rs in by_direction.items():
             n = len(rs)
-            scores = np.zeros((n, n))
+            # The candidate pairs go straight to the clustering as edges; a
+            # dense n x n score matrix was ~72 MB at 3k rides (#656).
+            edges = []
             for i, j in candidates[direction]:
                 metrics = self.similarity_cache.get(
                     self._pair_key(hashes[direction][i], hashes[direction][j]))
                 if metrics is not None:  # None: the comparison failed, so no match
-                    scores[i, j] = scores[j, i] = self._score(metrics)
+                    edges.append((i, j, self._score(metrics)))
             direction_groups = [
                 RouteGroup(id='', direction=direction, routes=[rs[k] for k in members],
                            representative_route=rs[centre], frequency=len(members))
-                for centre, members in self._cluster_by_centres(scores)
+                for centre, members in cluster_by_centres(n, edges)
             ]
             tqdm.write(f"   ✓ {DIRECTION_LABELS[direction]}: {n} routes → "
                        f"{len(direction_groups)} groups")
@@ -867,15 +871,6 @@ class RouteAnalyzer:
                 if self.stop_check and self.stop_check():
                     return False
         return True
-
-    @staticmethod
-    def _cluster_by_centres(scores: np.ndarray) -> List[Tuple[int, List[int]]]:
-        """Group indices into [(centre, members)], given symmetric match scores
-        (0 where a pair can't match), by route_comparison.cluster_by_centres
-        (Butina clustering, shared with long rides). With routes sorted by
-        activity ID the result doesn't depend on input order (#614)."""
-        i, j = np.nonzero(np.triu(scores >= 1.0, k=1))
-        return cluster_by_centres(len(scores), zip(i.tolist(), j.tolist(), scores[i, j].tolist()))
 
     def _assign_group_ids(self, groups: List[RouteGroup]) -> None:
         """Give each group a stable ID and name (#614).

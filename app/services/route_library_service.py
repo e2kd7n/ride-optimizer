@@ -10,6 +10,7 @@ This service provides access to the route library:
 """
 
 import threading
+from src.geometry_codec import coords_from
 from src.secure_logger import SecureLogger
 from typing import Any, Callable, Dict, List, Optional
 from datetime import datetime
@@ -441,7 +442,7 @@ class RouteLibraryService:
         if isinstance(group, dict):
             routes_data = group.get('routes', [])
             rep_route = group.get('representative_route', {})
-            coordinates = rep_route.get('coordinates', [])
+            coordinates = coords_from(rep_route)
 
             base.update({
                 'routes': [
@@ -501,7 +502,7 @@ class RouteLibraryService:
         """Format detailed long ride information from cached dict data."""
         base = self._format_long_ride(ride)
         base.update({
-            'coordinates': ride.get('coordinates', []),
+            'coordinates': coords_from(ride),
             'start_location': ride.get('start_location'),
             'end_location': ride.get('end_location'),
             'average_speed': ride.get('average_speed', 0) * 3.6 if ride.get('average_speed') else 0,

@@ -33,6 +33,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.geometry_codec import coords_from
 from src.json_storage import JSONStorage
 from src.secure_logger import SecureLogger
 
@@ -51,7 +52,7 @@ def route_from_dict(data: Dict[str, Any]):
     return Route(
         activity_id=data['activity_id'],
         direction=data['direction'],
-        coordinates=[tuple(c) for c in data.get('coordinates', [])],
+        coordinates=coords_from(data),
         distance=data['distance'],
         duration=data['duration'],
         elevation_gain=data['elevation_gain'],
@@ -81,7 +82,7 @@ def long_ride_from_dict(data: Dict[str, Any]):
     return LongRide(
         activity_id=data['activity_id'],
         name=data['name'],
-        coordinates=[tuple(c) for c in data.get('coordinates', [])],
+        coordinates=coords_from(data),
         distance=data['distance'],
         duration=data['duration'],
         elevation_gain=data['elevation_gain'],
@@ -177,6 +178,27 @@ def analysis_status(route_groups, long_rides, last_analysis_time: Optional[datet
     }
 
 
+def _map_view(group) -> Dict[str, Any]:
+    if isinstance(group, dict):          # an old-format group kept as a dict
+        rep = dict(group.get('representative_route') or {})
+        rep['coordinates'] = coords_from(rep)
+        return dict(group, representative_route=rep)
+    rep = group.representative_route
+    return {
+        'id': group.id,
+        'name': group.name,
+        'direction': group.direction,
+        'frequency': group.frequency,
+        'representative_route': {
+            'coordinates': rep.coordinates,
+            'distance': rep.distance,
+            'duration': rep.duration,
+            'elevation_gain': rep.elevation_gain,
+            'average_speed': rep.average_speed,
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # Queries over activities
 # ---------------------------------------------------------------------------
@@ -244,6 +266,8 @@ class RideRepository:
         self._load_lock = threading.Lock()
         # (stamp of ANALYSIS_FILES, outputs) — replaced as a whole, never mutated.
         self._current: Optional[Tuple[Stamp, AnalysisOutputs]] = None
+        # (outputs they were built from, map views) — see route_group_dicts().
+        self._map_views: Optional[Tuple[AnalysisOutputs, list]] = None
         self._fetcher_lock = threading.Lock()
         self._cache_fetcher = None
 
@@ -306,9 +330,19 @@ class RideRepository:
                                out.last_analysis_time, out.activities_count)
 
     def route_group_dicts(self) -> list:
-        """route_groups.json's groups as raw dicts, for the map endpoints."""
-        data = self.storage.read_cached('route_groups.json', default={}) or {}
-        return data.get('route_groups', [])
+        """Route groups as the small dicts the /api/maps endpoints read.
+
+        Built from the same RouteGroup objects as everything else and sharing
+        their coordinate lists, instead of a second parse of route_groups.json
+        (#656). Rebuilt when the outputs change.
+        """
+        out = self.outputs()
+        views = self._map_views
+        if views is not None and views[0] is out:
+            return views[1]
+        built = [_map_view(g) for g in (out.route_groups or [])]
+        self._map_views = (out, built)
+        return built
 
     # --- activities ---
 

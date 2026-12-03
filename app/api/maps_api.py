@@ -11,13 +11,11 @@ from flask import Blueprint, current_app, has_app_context, request, jsonify
 from typing import List, Dict
 from src.secure_logger import SecureLogger
 from app.schemas import MapQuerySchema, validate_request_args
-from src.json_storage import JSONStorage
 
 logger = SecureLogger(__name__)
 
 bp = Blueprint('maps_api', __name__, url_prefix='/api/maps')
 
-_storage = JSONStorage()
 
 
 def load_route_groups() -> Dict:
@@ -29,8 +27,8 @@ def load_route_groups() -> Dict:
     """
     if has_app_context() and getattr(current_app, 'container', None) is not None:
         return {'groups': current_app.container.repository.route_group_dicts()}
-    data = _storage.read_cached('route_groups.json', default={}) or {}
-    return {'groups': data.get('route_groups', [])}
+    from app.repository import RideRepository
+    return {'groups': RideRepository().route_group_dicts()}
 
 
 # Last-resort centre when neither the home location nor map.default_center is

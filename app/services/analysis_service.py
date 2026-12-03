@@ -12,6 +12,7 @@ import json
 import os
 import tempfile
 import threading
+from src.geometry_codec import encode_coords
 from src.secure_logger import SecureLogger
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
@@ -223,7 +224,7 @@ class AnalysisService:
         return {
             'activity_id': route.activity_id,
             'direction': route.direction,
-            'coordinates': route.coordinates,
+            'polyline': encode_coords(route.coordinates),   # #656
             'distance': route.distance,
             'duration': route.duration,
             'elevation_gain': route.elevation_gain,
@@ -259,7 +260,7 @@ class AnalysisService:
         return {
             'activity_id': long_ride.activity_id,
             'name': long_ride.name,
-            'coordinates': long_ride.coordinates,
+            'polyline': encode_coords(long_ride.coordinates),   # #656
             'distance': long_ride.distance,
             'duration': long_ride.duration,
             'elevation_gain': long_ride.elevation_gain,

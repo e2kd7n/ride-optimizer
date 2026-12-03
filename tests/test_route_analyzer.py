@@ -406,24 +406,31 @@ def _scores(n, matches):
     return s
 
 
+def _cluster(scores):
+    """route_comparison.cluster_by_centres over a symmetric score matrix."""
+    from src.route_comparison import cluster_by_centres
+    i, j = np.nonzero(np.triu(scores >= 1.0, k=1))
+    return cluster_by_centres(len(scores), zip(i.tolist(), j.tolist(), scores[i, j].tolist()))
+
+
 class TestClusterByCentres:
     def test_no_matches_gives_singletons(self):
-        assert RouteAnalyzer._cluster_by_centres(np.zeros((3, 3))) == [(0, [0]), (1, [1]), (2, [2])]
+        assert _cluster(np.zeros((3, 3))) == [(0, [0]), (1, [1]), (2, [2])]
 
     def test_best_connected_route_is_the_centre(self):
         # A chain 0-1-2: 1 matches both ends, so it leads one group of all three.
-        assert RouteAnalyzer._cluster_by_centres(_scores(3, [(0, 1), (1, 2)])) == [(1, [0, 1, 2])]
+        assert _cluster(_scores(3, [(0, 1), (1, 2)])) == [(1, [0, 1, 2])]
 
     def test_chain_is_not_merged_beyond_the_centre(self):
         # 0-1-2-3-4 chain: the centre takes only its direct matches, so the
         # ends of a long chain never share a group they don't both match.
-        groups = RouteAnalyzer._cluster_by_centres(_scores(5, [(0, 1), (1, 2), (2, 3), (3, 4)]))
+        groups = _cluster(_scores(5, [(0, 1), (1, 2), (2, 3), (3, 4)]))
         for centre, members in groups:
             assert all(m == centre or abs(m - centre) == 1 for m in members)
         assert sorted(m for _, ms in groups for m in ms) == [0, 1, 2, 3, 4]
 
     def test_ties_go_to_the_lowest_index(self):
-        assert RouteAnalyzer._cluster_by_centres(_scores(2, [(0, 1)])) == [(0, [0, 1])]
+        assert _cluster(_scores(2, [(0, 1)])) == [(0, [0, 1])]
 
 
 # ---------------------------------------------------------------------------
