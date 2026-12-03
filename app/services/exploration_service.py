@@ -87,11 +87,12 @@ def _fence_key(bounds: Optional[List[float]], polygon: Optional[List[List[float]
 
 class ExplorationService:
 
-    def __init__(self):
+    def __init__(self, activities_source=None):
         self.config = ConfigManager.get_instance()
-        from app.api.activity_cache import load_cached_activities
-        # The worker's one parsed copy of activities.json (#655).
-        self._tracker = CoverageTracker(self.config, activities_source=load_cached_activities)
+        if activities_source is None:
+            from app.api.activity_cache import load_cached_activities as activities_source
+        # The worker's one parsed copy of activities.json (#655, #686).
+        self._tracker = CoverageTracker(self.config, activities_source=activities_source)
         # Route memoization: {(waypoints_key, profile): (result_dict, expires_at)}
         # Guarded by _route_cache_lock (#577) — self._route_semaphore allows
         # up to ors_max_concurrent_calls computations to run at once, so a

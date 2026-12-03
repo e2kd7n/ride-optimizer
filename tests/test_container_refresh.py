@@ -102,8 +102,8 @@ class TestNoHalfInitialisedServices:
         import app.services.planner_service as ps_mod
 
         container = ServiceContainer()
-        container.analysis_service = MagicMock()
-        container.analysis_service.get_long_rides.return_value = ['ride']
+        container.repository = MagicMock()
+        container.repository.get_long_rides.return_value = ['ride']
         seen_during_init = []
 
         class FakePlanner:

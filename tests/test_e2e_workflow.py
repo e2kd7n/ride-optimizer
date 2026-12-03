@@ -83,6 +83,8 @@ def mock_services(monkeypatch):
     monkeypatch.setattr(container, 'commute_service', commute)
     monkeypatch.setattr(container, 'route_library_service', routes)
     monkeypatch.setattr(container, 'planner_service', planner)
+    from tests.conftest import _RepositoryOverMock
+    monkeypatch.setattr(container, 'repository', _RepositoryOverMock(analysis))
 
     return {
         'analysis': analysis,

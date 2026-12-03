@@ -421,7 +421,7 @@ class TestAnalysisSource:
 
     def test_reads_through_without_touching_the_cache_files(self, mock_route_group, mock_long_ride):
         analysis = self._analysis([mock_route_group], [mock_long_ride])
-        service = RouteLibraryService(analysis_source=lambda: analysis)
+        service = RouteLibraryService(data_source=lambda: analysis)
         service.storage.read = Mock(side_effect=AssertionError("must not read cache files"))
 
         result = service.get_all_routes()
@@ -432,7 +432,7 @@ class TestAnalysisSource:
 
     def test_new_analysis_results_show_up_without_a_restart(self, mock_route_group, mock_long_ride):
         analysis = self._analysis([mock_route_group], [])
-        service = RouteLibraryService(analysis_source=lambda: analysis)
+        service = RouteLibraryService(data_source=lambda: analysis)
         assert service.get_all_routes()['total_count'] == 1
 
         analysis.get_long_rides.return_value = [mock_long_ride]
@@ -440,7 +440,7 @@ class TestAnalysisSource:
 
     def test_follows_a_replaced_analysis_service(self, mock_route_group, mock_long_ride):
         holder = {'analysis': self._analysis([mock_route_group], [])}
-        service = RouteLibraryService(analysis_source=lambda: holder['analysis'])
+        service = RouteLibraryService(data_source=lambda: holder['analysis'])
         assert service.get_all_routes()['total_count'] == 1
 
         # What refresh_services('analysis') does: a new AnalysisService object.
@@ -448,7 +448,7 @@ class TestAnalysisSource:
         assert service.get_all_routes()['total_count'] == 2
 
     def test_falls_back_to_cache_files_when_analysis_is_unavailable(self):
-        service = RouteLibraryService(analysis_source=lambda: None)
+        service = RouteLibraryService(data_source=lambda: None)
         service.storage.read = Mock(return_value={})
         service.get_all_routes()
         read_names = [c.args[0] for c in service.storage.read.call_args_list]
@@ -459,7 +459,7 @@ class TestAnalysisSource:
         dict_ride = {'activity_id': 7, 'name': 'Lakefront Century', 'distance': 160000,
                      'duration': 21600, 'timestamp': '2026-06-01T08:00:00'}
         analysis = self._analysis([mock_route_group], [dict_ride])
-        service = RouteLibraryService(analysis_source=lambda: analysis)
+        service = RouteLibraryService(data_source=lambda: analysis)
 
         result = service.search_routes('lakefront')
 

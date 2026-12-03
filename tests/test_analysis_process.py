@@ -278,7 +278,8 @@ class TestResultsReloader:
         container = self._container()
         reloader = ap.ResultsReloader(container)
         reloader.reload_now({'status': 'done', 'finished_at': 't1'})
-        container.refresh_services.assert_called_once_with('analysis', 'commute', 'planner')
+        # The repository re-reads the files itself (#686).
+        container.refresh_services.assert_called_once_with('commute', 'planner')
         container.exploration_service.invalidate_caches.assert_called_once()
         assert reloader.is_current({'status': 'done', 'finished_at': 't1'}) is True
         reloader.reload_now({'status': 'done', 'finished_at': 't1'})  # same run: no-op

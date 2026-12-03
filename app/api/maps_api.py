@@ -7,7 +7,7 @@ Returns map data with center, zoom, routes, markers, and layers for /api/maps/<p
 
 import html
 
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, current_app, has_app_context, request, jsonify
 from typing import List, Dict
 from src.secure_logger import SecureLogger
 from app.schemas import MapQuerySchema, validate_request_args
@@ -27,6 +27,8 @@ def load_route_groups() -> Dict:
     re-parsed on every /api/maps/* request (#461). The returned groups are
     shared; treat them as read-only.
     """
+    if has_app_context() and getattr(current_app, 'container', None) is not None:
+        return {'groups': current_app.container.repository.route_group_dicts()}
     data = _storage.read_cached('route_groups.json', default={}) or {}
     return {'groups': data.get('route_groups', [])}
 

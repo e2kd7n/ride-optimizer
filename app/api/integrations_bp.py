@@ -323,31 +323,25 @@ def garmin_sync():
     def _run():
         try:
             activities = svc.fetch_activities(days=days)
-            if container.analysis_service:
-                fetcher = container.analysis_service.cache_fetcher
-                existing = fetcher.load_cached_activities() or []
-                existing_ids = {a.id for a in existing}
-                new_acts = [a for a in activities if a.id not in existing_ids]
-                if new_acts:
-                    # Pass only the new rides: cache_activities merges them
-                    # against what's on disk inside its lock. Passing the
-                    # stale `existing` snapshot too re-wrote every cached
-                    # ride and could undo a concurrent gear-ID backfill.
-                    fetcher.cache_activities(new_acts)
-                jobs.garmin_sync.update(
-                    status='done',
-                    label=f'Synced {len(activities)} activities ({len(new_acts)} new)',
-                    fetched=len(activities),
-                    new=len(new_acts),
-                    total=len(existing) + len(new_acts),
-                )
-            else:
-                jobs.garmin_sync.update(
-                    status='done',
-                    label=f'Synced {len(activities)} activities ({len(activities)} new)',
-                    fetched=len(activities),
-                    new=len(activities),
-                )
+            from src.data_fetcher import _cache_key
+            fetcher = container.repository.cache_fetcher
+            existing = container.repository.get_activities()
+            # (source, id): a Garmin ID can equal a Strava one (#679).
+            existing_ids = {_cache_key(a) for a in existing}
+            new_acts = [a for a in activities if _cache_key(a) not in existing_ids]
+            if new_acts:
+                # Pass only the new rides: cache_activities merges them
+                # against what's on disk inside its lock. Passing the
+                # stale `existing` snapshot too re-wrote every cached
+                # ride and could undo a concurrent gear-ID backfill.
+                fetcher.cache_activities(new_acts)
+            jobs.garmin_sync.update(
+                status='done',
+                label=f'Synced {len(activities)} activities ({len(new_acts)} new)',
+                fetched=len(activities),
+                new=len(new_acts),
+                total=len(existing) + len(new_acts),
+            )
         except Exception as e:
             logger.error(f"Garmin sync failed: {e}", exc_info=True)
             jobs.garmin_sync.update(status='error', label=str(e))

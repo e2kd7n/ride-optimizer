@@ -49,9 +49,8 @@ def connected_sources(container) -> List[str]:
     return sources
 
 
-def _cache_count() -> int:
-    from app.api.activity_cache import load_cached_activities
-    return len(load_cached_activities())
+def _cache_count(container) -> int:
+    return len(container.repository.get_activities())
 
 
 def _fetch_strava(container, start: date, end: date, limit: int, progress) -> None:
@@ -73,17 +72,16 @@ def _fetch_strava(container, start: date, end: date, limit: int, progress) -> No
 
 
 def _fetch_garmin(container, start: date, end: date, limit: int, progress) -> None:
-    analysis = container.analysis_service
-    if analysis is None:
-        raise RuntimeError('Analysis service unavailable')
+    from src.data_fetcher import _cache_key
     garmin = container.get_garmin_service()
     activities = garmin.fetch_activities(
         days=None, start_date=start, end_date=end, limit=limit,
         progress_callback=progress,
     )
-    fetcher = analysis.cache_fetcher
-    existing_ids = {a.id for a in (fetcher.load_cached_activities() or [])}
-    new = [a for a in activities if a.id not in existing_ids]
+    fetcher = container.repository.cache_fetcher
+    # (source, id): a Garmin ID can equal a Strava one (#679).
+    existing_ids = {_cache_key(a) for a in container.repository.get_activities()}
+    new = [a for a in activities if _cache_key(a) not in existing_ids]
     if new:
         # cache_activities merges against what's on disk under its lock and
         # drops cross-source duplicates (#557).
@@ -111,10 +109,10 @@ def run_sync(container, start: date, end: date, *, limit: int = 1000,
     }
     if not sources:
         result['status'] = 'no_sources'
-        result['total'] = _cache_count()
+        result['total'] = _cache_count(container)
         return result
 
-    before_all = _cache_count()
+    before_all = _cache_count(container)
     for source in sources:
         label = SOURCE_LABELS.get(source, source)
         fetch = FETCHERS.get(source)
@@ -129,10 +127,10 @@ def run_sync(container, start: date, end: date, *, limit: int = 1000,
             fetched['n'] = count
             say(f'Fetching from {_label}… {count:,} activities')
 
-        before = _cache_count()
+        before = _cache_count(container)
         try:
             fetch(container, start, end, limit, progress)
-            new = max(0, _cache_count() - before)
+            new = max(0, _cache_count(container) - before)
             result['sources'][source] = {'status': 'ok', 'new': new,
                                          'fetched': fetched['n'], 'error': None}
         except Exception as e:
@@ -140,7 +138,7 @@ def run_sync(container, start: date, end: date, *, limit: int = 1000,
             result['sources'][source] = {'status': 'error', 'new': 0,
                                          'fetched': fetched['n'], 'error': str(e)[:300]}
 
-    total = _cache_count()
+    total = _cache_count(container)
     result['total'] = total
     result['new'] = max(0, total - before_all)
     ok = [s for s, r in result['sources'].items() if r['status'] == 'ok']

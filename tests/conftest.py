@@ -200,6 +200,27 @@ def mock_planner_service():
     return service
 
 
+def _RepositoryOverMock(analysis):
+    """A RideRepository whose analysis outputs come from a mocked
+    AnalysisService (tests set them there), with real activity/gear reads."""
+    from app.repository import RideRepository
+
+    class _Repo(RideRepository):
+        def get_analysis_status(self):
+            return analysis.get_analysis_status()
+
+        def get_route_groups(self):
+            return analysis.get_route_groups()
+
+        def get_long_rides(self):
+            return analysis.get_long_rides()
+
+        def get_locations(self):
+            return analysis.get_locations()
+
+    return _Repo()
+
+
 @pytest.fixture
 def mock_services(monkeypatch, mock_config, mock_analysis_service, mock_weather_service,
                   mock_commute_service, mock_route_library_service, mock_planner_service):
@@ -222,6 +243,8 @@ def mock_services(monkeypatch, mock_config, mock_analysis_service, mock_weather_
     container.commute_service = mock_commute_service
     container.route_library_service = mock_route_library_service
     container.planner_service = mock_planner_service
+    # The data layer (#686): analysis outputs from the mock, the rest real.
+    monkeypatch.setattr(container, 'repository', _RepositoryOverMock(mock_analysis_service))
     container._initialised = True
 
     yield {

@@ -81,10 +81,11 @@ class TestGearNamesEndpoint:
         from launch import app
         f = StravaDataFetcher(MagicMock(), MagicMock(), use_test_cache=False)
         f.cache_path = tmp_path / 'activities.json'
-        analysis = MagicMock()
-        analysis.cache_fetcher = f
+        from app.repository import RideRepository
+        repo = RideRepository(str(tmp_path))
+        repo._cache_fetcher = f
         monkeypatch.setattr(app.container, '_initialised', True)
-        monkeypatch.setattr(app.container, 'analysis_service', analysis)
+        monkeypatch.setattr(app.container, 'repository', repo)
         return f
 
     def test_round_trip(self, client, svc):

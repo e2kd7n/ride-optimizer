@@ -33,11 +33,12 @@ class RouteLibraryService:
     - Favorite management (JSON-based storage)
     """
 
-    def __init__(self, analysis_source: Optional[Callable[[], Any]] = None):
+    def __init__(self, data_source: Optional[Callable[[], Any]] = None):
         """Initialize route library service.
 
         Args:
-            analysis_source: Returns the current AnalysisService (or None).
+            data_source: Returns the data source (the app's RideRepository,
+                or anything with get_route_groups()/get_long_rides(); None).
                 When set, routes are read through it on every access instead
                 of loading a second copy of route_groups.json / long_rides.json
                 (~75MB parsed at 8k activities, which doubled startup memory on
@@ -48,7 +49,7 @@ class RouteLibraryService:
         """
         self.config = ConfigManager.get_instance()
         self.storage = JSONStorage()
-        self._analysis_source = analysis_source
+        self._data_source = data_source
         self._route_groups: Optional[List[RouteGroup]] = None
         self._long_rides: Optional[List[LongRide]] = None
         self._favorites: set = set()
@@ -73,7 +74,7 @@ class RouteLibraryService:
         This allows the service to serve cached data without requiring
         fresh analysis. Called automatically on first data access.
         """
-        analysis = self._analysis_source() if self._analysis_source else None
+        analysis = self._data_source() if self._data_source else None
         if analysis is not None:
             # Shared objects, not a copy. AnalysisService does its own
             # (locked, once-only) cache load behind these getters.

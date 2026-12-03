@@ -911,13 +911,13 @@ class TestGracefulDegradation:
         assert data['status'] == 'error'
         assert 'TrainerRoad' in data['message']
 
-    def test_analysis_503_when_unavailable(self, client, mock_services):
+    def test_status_without_analysis_service(self, client, mock_services):
+        """Status reads the repository (#686), so it still answers and just
+        reports the analysis service as unavailable."""
         self._set_null_service(client, 'analysis_service')
         response = client.get('/api/status')
-        assert response.status_code == 503
-        data = response.get_json()
-        assert data['status'] == 'error'
-        assert 'Analysis' in data['message']
+        assert response.status_code == 200
+        assert response.get_json()['services']['analysis'] == 'unavailable'
 
 
 @pytest.mark.integration

@@ -36,8 +36,7 @@ def _load_activities_for_stats():
     Served from the shared mtime-invalidated cache — do not mutate the
     returned list.
     """
-    from app.api.activity_cache import load_cached_activities
-    return load_cached_activities()
+    return current_app.container.repository.get_activities()
 
 
 def _activity_class_arg(default='all'):
@@ -434,13 +433,9 @@ def get_gear_stats():
     container = current_app.container
     container.initialise()
 
-    analysis_service = container.analysis_service
-    if analysis_service is None:
-        return jsonify({'status': 'error', 'message': 'Analysis is currently unavailable'}), 503
-
     all_activities = _load_activities_for_stats()
 
-    gear_cache = analysis_service.cache_fetcher.load_cached_gear() if analysis_service else None
+    gear_cache = container.repository.get_gear()
     gear_meta: Dict[str, dict] = {}
     if gear_cache:
         for g in gear_cache.get('bikes', []) + gear_cache.get('shoes', []):
@@ -482,10 +477,8 @@ def get_gear_names():
     """Local gear names (#623), keyed by gear ID."""
     container = current_app.container
     container.initialise()
-    if container.analysis_service is None:
-        return jsonify({'status': 'error', 'message': 'Analysis is currently unavailable'}), 503
     return jsonify({'status': 'success',
-                    'names': container.analysis_service.cache_fetcher.load_gear_names()})
+                    'names': container.repository.cache_fetcher.load_gear_names()})
 
 
 @bp.route('/gear/names', methods=['PUT'])
@@ -498,8 +491,6 @@ def put_gear_names():
     """
     container = current_app.container
     container.initialise()
-    if container.analysis_service is None:
-        return jsonify({'status': 'error', 'message': 'Analysis is currently unavailable'}), 503
     data = request.get_json(silent=True) or {}
     names = data.get('names')
     if not isinstance(names, dict) or len(names) > 200:
@@ -517,7 +508,7 @@ def put_gear_names():
         if kind not in ('bike', 'shoe'):
             return jsonify({'status': 'error', 'message': "type must be 'bike' or 'shoe'"}), 400
         updates[gear_id] = {'name': name.strip(), 'type': kind}
-    saved = container.analysis_service.cache_fetcher.save_gear_names(updates)
+    saved = container.repository.cache_fetcher.save_gear_names(updates)
     return jsonify({'status': 'success', 'names': saved})
 
 

@@ -415,11 +415,10 @@ def get_workout_options():
             except Exception as e:
                 logger.warning(f"Workout-options: workout ride unavailable: {e}")
 
-        analysis_service = container.analysis_service
-        if constraints.get('workout_type') == 'Group Ride' and analysis_service:
+        if constraints.get('workout_type') == 'Group Ride':
             try:
                 target_weekday = _date.today().weekday()
-                group_rides = analysis_service.find_group_rides_for_day(
+                group_rides = container.repository.find_group_rides_for_day(
                     target_weekday=target_weekday,
                     min_duration_minutes=constraints.get('min_duration_minutes') or 30,
                     limit=3,
@@ -485,9 +484,7 @@ def get_commute_map():
         if not routes:
             return jsonify({'status': 'error', 'message': 'No commute routes available'}), 404
 
-        home_location, work_location = (None, None)
-        if container.analysis_service is not None:
-            home_location, work_location = container.analysis_service.get_locations()
+        home_location, work_location = container.repository.get_locations()
 
         if home_location is None or work_location is None:
             config = ConfigManager.get_instance()

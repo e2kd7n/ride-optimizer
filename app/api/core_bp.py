@@ -68,12 +68,8 @@ def get_status():
                         'message': 'Services are loading',
                         'timestamp': datetime.now().isoformat()})
 
-    analysis_service = container.analysis_service
-    if analysis_service is None:
-        return jsonify({'status': 'error', 'message': 'Analysis is currently unavailable'}), 503
-
     try:
-        analysis_status = analysis_service.get_analysis_status()
+        analysis_status = container.repository.get_analysis_status()
 
         cache_files = {}
         for name in ('analysis_status.json', 'route_groups.json', 'long_rides.json'):

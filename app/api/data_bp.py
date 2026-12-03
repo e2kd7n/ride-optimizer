@@ -453,8 +453,7 @@ def get_cache_info():
     if not cache_path.exists():
         return jsonify({'status': 'no_cache', 'activity_count': 0})
     try:
-        from app.api.activity_cache import load_cached_activities
-        activities = load_cached_activities()
+        activities = current_app.container.repository.get_activities()
         # Ride-local starts, normalised so Strava and Garmin rows compare (#679).
         dates = sorted(k for k in map(local_start_sort_key, activities) if k)
         stat = cache_path.stat()
@@ -498,8 +497,7 @@ def get_activities():
         limit, offset = 200, 0
 
     # Load activities (shared cached list — read-only, copy before mutating)
-    from app.api.activity_cache import load_cached_activities
-    all_activities = load_cached_activities()
+    all_activities = current_app.container.repository.get_activities()
 
     # Filter by period
     now = datetime.now()
@@ -524,8 +522,7 @@ def get_activities():
         activities = list(all_activities)
 
     # Load gear metadata
-    analysis_service = current_app.container.analysis_service
-    gear_cache = analysis_service.cache_fetcher.load_cached_gear() if analysis_service else None
+    gear_cache = current_app.container.repository.get_gear()
     gear_names: Dict[str, str] = {}
     gear_types: Dict[str, str] = {}
     if gear_cache:

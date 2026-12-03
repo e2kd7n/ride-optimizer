@@ -344,9 +344,9 @@ class TestJobEndpoints:
         mock_garmin_service.fetch_activities.return_value = [mock_activity]
         app.container.garmin_service = mock_garmin_service
 
-        mock_analysis_service = Mock()
-        mock_analysis_service.cache_fetcher.load_cached_activities.return_value = []
-        monkeypatch.setattr(app.container, 'analysis_service', mock_analysis_service)
+        mock_repository = Mock()   # the data layer (#686)
+        mock_repository.get_activities.return_value = []
+        monkeypatch.setattr(app.container, 'repository', mock_repository)
 
         class SyncThread:
             def __init__(self, target=None, daemon=None):
@@ -364,7 +364,7 @@ class TestJobEndpoints:
         mock_garmin_service.fetch_activities.assert_called_once()
         # Local cache only (no Strava auth), and only the new rides are passed:
         # cache_activities merges them against what's on disk under its lock.
-        mock_analysis_service.cache_fetcher.cache_activities.assert_called_once_with([mock_activity])
+        mock_repository.cache_fetcher.cache_activities.assert_called_once_with([mock_activity])
 
         status = client.get('/api/garmin/sync/status').get_json()
         assert status['status'] == 'done'

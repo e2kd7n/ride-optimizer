@@ -143,74 +143,23 @@ class AnalysisService:
             self._read_cache()
 
     def _read_cache(self):
+        from app.repository import load_analysis_outputs
         logger.info("Loading analysis data from cache...")
-        
         try:
-            # Load analysis status
-            status_data = self.storage.read('analysis_status.json', default={})
-            
-            if status_data.get('last_analysis'):
-                self._last_analysis_time = datetime.fromisoformat(status_data['last_analysis'])
-            
-            # Load route groups
-            routes_data = self.storage.read('route_groups.json', default={})
-            if routes_data.get('route_groups'):
-                try:
-                    self._route_groups = [
-                        self._deserialize_route_group(rg)
-                        for rg in routes_data['route_groups']
-                    ]
-                    logger.info(f"Loaded {len(self._route_groups)} route groups from cache")
-                except Exception as deser_err:
-                    logger.warning(f"Could not deserialize route groups (stale format?): {deser_err}")
-                    self._route_groups = routes_data['route_groups']
-                
-                # Extract home and work locations from route groups metadata
-                if routes_data.get('home_location'):
-                    home_data = routes_data['home_location']
-                    self._home_location = Location(
-                        lat=home_data['lat'],
-                        lon=home_data['lon'],
-                        name=home_data.get('name', 'Home'),
-                        activity_count=home_data.get('activity_count', 0)
-                    )
-                    logger.info(f"Loaded home location: {self._home_location.name}")
-                
-                if routes_data.get('work_location'):
-                    work_data = routes_data['work_location']
-                    self._work_location = Location(
-                        lat=work_data['lat'],
-                        lon=work_data['lon'],
-                        name=work_data.get('name', 'Work'),
-                        activity_count=work_data.get('activity_count', 0)
-                    )
-                    logger.info(f"Loaded work location: {self._work_location.name}")
-            
-            # Load long rides
-            long_rides_data = self.storage.read('long_rides.json', default={})
-            if long_rides_data.get('long_rides'):
-                try:
-                    self._long_rides = [
-                        self._deserialize_long_ride(lr)
-                        for lr in long_rides_data['long_rides']
-                    ]
-                    logger.info(f"Loaded {len(self._long_rides)} long rides from cache")
-                except Exception as deser_err:
-                    logger.warning(f"Could not deserialize long rides (stale format?): {deser_err}")
-                    self._long_rides = long_rides_data['long_rides']
-            
-            # Activities themselves come from the shared cache (#655).
-            self._activities_count = status_data.get('activities_count') or 0
-            if self._activities_count:
-                logger.info(f"Cache contains {self._activities_count} activities")
-            
-            self._cache_loaded = True
-            logger.info("Cache loaded successfully")
-            
+            out = load_analysis_outputs(self.storage)
         except Exception as e:
             logger.warning(f"Failed to load cache: {e}")
             self._cache_loaded = True  # Mark as loaded to avoid retry loops
-    
+            return
+        self._last_analysis_time = out.last_analysis_time
+        self._route_groups = out.route_groups
+        self._long_rides = out.long_rides
+        self._home_location = out.home_location
+        self._work_location = out.work_location
+        self._activities_count = out.activities_count
+        self._cache_loaded = True
+        logger.info("Cache loaded successfully")
+
     def _save_to_cache(self):
         """
         Save analysis results to JSON cache.
@@ -298,35 +247,12 @@ class AnalysisService:
         }
 
     def _deserialize_route(self, data: Dict[str, Any]):
-        """Deserialize a Route from a dict."""
-        from src.route_analyzer import Route
-        return Route(
-            activity_id=data['activity_id'],
-            direction=data['direction'],
-            coordinates=[tuple(c) for c in data.get('coordinates', [])],
-            distance=data['distance'],
-            duration=data['duration'],
-            elevation_gain=data['elevation_gain'],
-            timestamp=data['timestamp'],
-            average_speed=data['average_speed'],
-            activity_name=data.get('activity_name', ''),
-            is_plus_route=data.get('is_plus_route', False),
-        )
+        from app.repository import route_from_dict
+        return route_from_dict(data)
 
     def _deserialize_route_group(self, data: Dict[str, Any]):
-        """Deserialize a RouteGroup from a dict."""
-        routes = [self._deserialize_route(r) for r in data.get('routes', [])]
-        rep = self._deserialize_route(data['representative_route'])
-        return RouteGroup(
-            id=data['id'],
-            direction=data['direction'],
-            routes=routes,
-            representative_route=rep,
-            frequency=data['frequency'],
-            name=data.get('name'),
-            is_plus_route=data.get('is_plus_route', False),
-            difficulty=data.get('difficulty', 'Easy'),
-        )
+        from app.repository import route_group_from_dict
+        return route_group_from_dict(data)
 
     def _serialize_long_ride(self, long_ride: LongRide) -> Dict[str, Any]:
         """Serialize LongRide to JSON-compatible dict."""
@@ -352,28 +278,8 @@ class AnalysisService:
         }
 
     def _deserialize_long_ride(self, data: Dict[str, Any]):
-        """Deserialize a LongRide from a dict."""
-        from src.long_ride_analyzer import LongRide as LR
-        return LR(
-            activity_id=data['activity_id'],
-            name=data['name'],
-            coordinates=[tuple(c) for c in data.get('coordinates', [])],
-            distance=data['distance'],
-            duration=data['duration'],
-            elevation_gain=data['elevation_gain'],
-            timestamp=data['timestamp'],
-            average_speed=data['average_speed'],
-            start_location=tuple(data['start_location']),
-            end_location=tuple(data['end_location']),
-            is_loop=data['is_loop'],
-            type=data['type'],
-            uses=data.get('uses', 1),
-            activity_ids=data.get('activity_ids'),
-            activity_dates=data.get('activity_dates'),
-            activity_names=data.get('activity_names'),
-            part_of=data.get('part_of') or [],
-            contains=data.get('contains') or [],
-        )
+        from app.repository import long_ride_from_dict
+        return long_ride_from_dict(data)
 
     def _run_preview_analysis(self, preview_acts: List[Activity]) -> None:
         """Best-effort grouping pass over the first few activities.
@@ -671,31 +577,12 @@ class AnalysisService:
                 'is_stale': bool
             }
         """
-        # Load cached data if not already loaded
+        from app.repository import analysis_status
         self._load_from_cache()
-        
-        # Check if we have route groups (primary indicator of data)
-        has_data = (self._route_groups is not None and len(self._route_groups) > 0)
-        
-        data_age_hours = None
-        is_stale = True
-        
-        if self._last_analysis_time:
-            age = datetime.now() - self._last_analysis_time
-            data_age_hours = age.total_seconds() / 3600
-            # Consider data stale after 24 hours
-            is_stale = data_age_hours > 24
-        
-        return {
-            'has_data': has_data,
-            'last_analysis': self._last_analysis_time.isoformat() if self._last_analysis_time else None,
-            'activities_count': len(self._activities) if self._activities else self._activities_count,
-            'route_groups_count': len(self._route_groups) if self._route_groups else 0,
-            'long_rides_count': len(self._long_rides) if self._long_rides else 0,
-            'data_age_hours': data_age_hours,
-            'is_stale': is_stale
-        }
-    
+        return analysis_status(
+            self._route_groups, self._long_rides, self._last_analysis_time,
+            len(self._activities) if self._activities else self._activities_count)
+
     def get_route_groups(self) -> List[RouteGroup]:
         """
         Get analyzed route groups.
@@ -743,76 +630,9 @@ class AnalysisService:
         Returns:
             List of dicts with ride pattern info, sorted by frequency
         """
-        import re
-
-        self._load_from_cache()
-        # The worker never holds _activities (the analysis runs in its own
-        # process, #657), so this used to see no rides at all (#655).
-        activities = self._activity_list()
-
-        commute_directions = set()
-        if self._route_groups:
-            for rg in self._route_groups:
-                commute_directions.add(rg.direction)
-
-        min_duration_s = min_duration_minutes * 60
-
-        day_rides = []
-        for a in activities:
-            if not a.start_date or a.type not in ('Ride', 'GravelRide', 'EBikeRide'):
-                continue
-            try:
-                dt = datetime.fromisoformat(a.start_date.replace('Z', '+00:00'))
-            except (ValueError, AttributeError):
-                continue
-            if dt.weekday() != target_weekday:
-                continue
-            if a.moving_time < min_duration_s:
-                continue
-            day_rides.append(a)
-
-        if not day_rides:
-            return []
-
-        # Normalize ride names for grouping
-        def normalize(name: str) -> str:
-            name = name.lower().strip()
-            name = re.sub(r'[#\d/\-]+', '', name)
-            name = re.sub(r'\s+', ' ', name).strip()
-            return name
-
-        # Group by normalized name
-        name_groups: Dict[str, List] = {}
-        for a in day_rides:
-            key = normalize(a.name)
-            if not key or key in ('morning ride', 'afternoon ride', 'evening ride',
-                                   'lunch ride', 'ride'):
-                continue
-            name_groups.setdefault(key, []).append(a)
-
-        if not name_groups:
-            return []
-
-        results = []
-        for norm_name, rides in sorted(name_groups.items(),
-                                        key=lambda x: len(x[1]), reverse=True):
-            rides.sort(key=local_start_sort_key, reverse=True)
-            latest = rides[0]
-            avg_duration = sum(a.moving_time for a in rides) / len(rides)
-            avg_distance = sum(a.distance for a in rides) / len(rides)
-
-            results.append({
-                'name': latest.name,
-                'normalized_name': norm_name,
-                'frequency': len(rides),
-                'avg_duration_minutes': round(avg_duration / 60),
-                'avg_distance_miles': round(avg_distance / 1609.34, 1),
-                'latest_date': latest.start_date,
-                'latest_activity_id': latest.id,
-                'activity_ids': [a.id for a in rides[:10]],
-            })
-
-        return results[:limit]
+        from app.repository import find_group_rides
+        return find_group_rides(self._activity_list(), target_weekday,
+                                min_duration_minutes, limit)
 
     def get_locations(self) -> Tuple[Optional[Location], Optional[Location]]:
         """

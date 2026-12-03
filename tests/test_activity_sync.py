@@ -28,15 +28,17 @@ def _container(tmp_path, *, strava=True, garmin=True, cache=None):
     garmin_svc.is_connected.return_value = garmin
     analysis = Mock()
     analysis.run_full_analysis.return_value = {'status': 'success'}
-    analysis.cache_fetcher.load_cached_activities.side_effect = (
+    repository = Mock()   # the data layer (#686)
+    repository.get_activities.side_effect = (
         lambda: [SimpleNamespace(id=i) for i in cache.ids])
-    analysis.cache_fetcher.cache_activities.side_effect = (
+    repository.cache_fetcher.cache_activities.side_effect = (
         lambda acts, merge=True: cache.ids.update(a.id for a in acts))
     return SimpleNamespace(
         credentials_path=creds,
         get_garmin_service=lambda: garmin_svc,
         garmin=garmin_svc,
         analysis_service=analysis,
+        repository=repository,
         exploration_service=Mock(),
         refresh_services=Mock(),
         storage=JSONStorage(str(tmp_path / 'data')),
@@ -47,7 +49,7 @@ def _container(tmp_path, *, strava=True, garmin=True, cache=None):
 @pytest.fixture(autouse=True)
 def _count_from_fake_cache(monkeypatch):
     holder = {}
-    monkeypatch.setattr(activity_sync, '_cache_count', lambda: holder['cache'].count())
+    monkeypatch.setattr(activity_sync, '_cache_count', lambda container: holder['cache'].count())
     return holder
 
 
@@ -87,7 +89,7 @@ class TestRunSync:
         kwargs = c.garmin.fetch_activities.call_args.kwargs
         assert (kwargs['start_date'], kwargs['end_date']) == (date(2026, 9, 1), date(2026, 9, 30))
         # Only the new ride goes to the cache writer.
-        assert [a.id for a in c.analysis_service.cache_fetcher.cache_activities.call_args.args[0]] == [2]
+        assert [a.id for a in c.repository.cache_fetcher.cache_activities.call_args.args[0]] == [2]
         assert result['status'] == 'done'
         assert result['new'] == 1
         assert result['sources']['garmin'] == {'status': 'ok', 'new': 1, 'fetched': 0, 'error': None}

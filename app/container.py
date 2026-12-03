@@ -71,6 +71,12 @@ class ServiceContainer:
         from app.jobs.analysis_process import ResultsReloader
         self.analysis_results: ResultsReloader = ResultsReloader(self)
 
+        # The data layer (#686): activities, analysis outputs and gear, read
+        # from local files and reloaded when they change. Cheap to build;
+        # nothing is loaded until first use.
+        from app.repository import RideRepository
+        self.repository: RideRepository = RideRepository()
+
         self._initialised: bool = False
         # initialise() takes ~15s on the Pi with full history. Without this,
         # every request in that window (healthcheck, pi4 status probe, page
@@ -228,11 +234,10 @@ class ServiceContainer:
     def _init_route_library(self) -> None:
         try:
             from app.services.route_library_service import RouteLibraryService
-            # Reads through whatever AnalysisService is current (built in wave
-            # 2, or replaced by refresh_services) instead of loading its own
-            # copy of the route caches.
+            # Reads through the repository on every access instead of loading
+            # its own copy of the route caches.
             self.route_library_service = RouteLibraryService(
-                analysis_source=lambda: self.analysis_service,
+                data_source=lambda: self.repository,
             )
         except Exception as exc:
             logger.error("RouteLibraryService failed to initialize: %s", exc, exc_info=True)
@@ -254,8 +259,7 @@ class ServiceContainer:
                 trainerroad_service=self.trainerroad_service,
                 settings_service=self.settings_service,
             )
-            if self.analysis_service:
-                self._load_commute_data(service)
+            self._load_commute_data(service)
             self.commute_service = service
         except Exception as exc:
             logger.error("CommuteService failed to initialize: %s", exc, exc_info=True)
@@ -265,30 +269,29 @@ class ServiceContainer:
         try:
             from app.services.planner_service import PlannerService
             service = PlannerService(weather_service=self.weather_service)
-            if self.analysis_service:
-                long_rides = self.analysis_service.get_long_rides()
-                if long_rides:
-                    service.initialize(long_rides)
-                    logger.info("PlannerService initialized with %d long rides", len(long_rides))
+            long_rides = self.repository.get_long_rides()
+            if long_rides:
+                service.initialize(long_rides)
+                logger.info("PlannerService initialized with %d long rides", len(long_rides))
             self.planner_service = service
         except Exception as exc:
             logger.error("PlannerService failed to initialize: %s", exc, exc_info=True)
             self.planner_service = None
 
     def _load_commute_data(self, commute_service) -> None:
-        """Populate a (not yet published) CommuteService from cached analysis results."""
+        """Populate a (not yet published) CommuteService from the repository."""
         from src.config_manager import ConfigManager
         config = ConfigManager.get_instance()
 
-        analysis_status = self.analysis_service.get_analysis_status()
+        analysis_status = self.repository.get_analysis_status()
         if not analysis_status.get('has_data', False):
             logger.info("No cached data available — run analysis first to enable commute recommendations")
             return
 
         logger.info("Loading cached analysis data...")
         try:
-            route_groups = self.analysis_service.get_route_groups()
-            home_location, work_location = self.analysis_service.get_locations()
+            route_groups = self.repository.get_route_groups()
+            home_location, work_location = self.repository.get_locations()
 
             if home_location is None or work_location is None:
                 from src.location_finder import Location
@@ -339,7 +342,8 @@ class ServiceContainer:
             with self._exploration_service_lock:
                 if self.exploration_service is None:
                     from app.services.exploration_service import ExplorationService
-                    self.exploration_service = ExplorationService()
+                    self.exploration_service = ExplorationService(
+                        activities_source=self.repository.get_activities)
                     # Load any still-valid ORS route memo entries persisted
                     # to disk by a previous process (#532) before this one
                     # started — recovers routes computed in the
@@ -374,17 +378,12 @@ class ServiceContainer:
         if self.chat_service is None:
             with self._chat_service_lock:
                 if self.chat_service is None:
-                    from app.api.activity_cache import load_cached_activities
                     from app.services.chat_service import ChatService
                     from app.services.chat_tools import ChatTools
 
-                    def _gear():
-                        analysis = self.analysis_service
-                        return analysis.cache_fetcher.load_cached_gear() if analysis else None
-
                     service = ChatService(ChatTools(
-                        activities_source=load_cached_activities,
-                        gear_source=_gear,
+                        activities_source=self.repository.get_activities,
+                        gear_source=self.repository.get_gear,
                         route_library_source=lambda: self.route_library_service,
                     ))
                     service.initialize()

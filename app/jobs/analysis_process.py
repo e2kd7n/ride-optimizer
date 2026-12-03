@@ -485,7 +485,9 @@ class ResultsReloader:
         container = self.container
         try:
             logger.info("Loading analysis results written by the analysis process")
-            container.refresh_services('analysis', 'commute', 'planner')
+            # The repository re-reads the result files itself when they
+            # change (#686); these two precompute from them.
+            container.refresh_services('commute', 'planner')
             # Coverage tiles are cached off activities.json; a run with
             # fetch_new may have added rides. Soft invalidation (#571).
             if getattr(container, 'exploration_service', None) is not None:
