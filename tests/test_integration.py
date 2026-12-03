@@ -123,6 +123,8 @@ units:
 
         analyzer = RouteAnalyzer(
             sample_activities, home, work, mock_config, n_workers=1,
+            # No background geocoding thread racing the temp dir teardown.
+            enable_geocoding=False,
             cache_dir=str(Path(temp_dir) / "cache")
         )
         
@@ -153,6 +155,8 @@ units:
 
         analyzer = RouteAnalyzer(
             sample_activities, home, work, mock_config, n_workers=1,
+            # No background geocoding thread racing the temp dir teardown.
+            enable_geocoding=False,
             cache_dir=str(Path(temp_dir) / "cache")
         )
         
@@ -276,6 +280,7 @@ units:
             work,
             mock_config,
             n_workers=1,
+            enable_geocoding=False,
             cache_dir=str(Path(temp_dir) / "cache")
         )
         

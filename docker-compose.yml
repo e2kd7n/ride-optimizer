@@ -50,11 +50,12 @@ services:
       - ./config:/app/config
 
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:${APP_PORT:-8083}/api/status"]
+      # Liveness only; doesn't wait for the services to load (#658).
+      test: ["CMD", "curl", "-f", "http://localhost:${APP_PORT:-8083}/healthz"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 180s
+      start_period: 30s
 
     # 1536m, not 512m: the container holds the web worker (~500MB measured
     # on pi4 2026-12-01, caches loaded) and,

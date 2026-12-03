@@ -13,6 +13,7 @@ Wave initialisation (parallel where dependencies allow):
 
 from src.secure_logger import SecureLogger
 import threading
+from typing import Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from app.jobs.job_state import JobRegistry
@@ -80,6 +81,7 @@ class ServiceContainer:
         # analysis and a Strava callback could otherwise rebuild the same
         # service concurrently.
         self._refresh_lock: threading.Lock = threading.Lock()
+        self._warmup_thread: Optional[threading.Thread] = None
 
     # ------------------------------------------------------------------
     # Public interface
@@ -100,6 +102,37 @@ class ServiceContainer:
             if self._initialised:
                 return
             self._initialise_services()
+
+    @property
+    def is_initialised(self) -> bool:
+        return self._initialised
+
+    def start_background_init(self) -> None:
+        """Start initialise() on a daemon thread, once (#658).
+
+        Called from gunicorn's post_worker_init hook and by /api/status, so a
+        cold boot loads the caches without holding a request thread. Requests
+        that need the data still call initialise() and wait on _init_lock.
+        """
+        if self._initialised or self._warmup_thread is not None:
+            return
+        with self._init_lock:
+            if self._initialised or self._warmup_thread is not None:
+                return
+            self._warmup_thread = threading.Thread(
+                target=self._warm_up, name='ServiceWarmup', daemon=True)
+            self._warmup_thread.start()
+
+    def _warm_up(self) -> None:
+        try:
+            self.initialise()
+        except Exception as exc:  # the next request retries initialise()
+            logger.error("Background service warm-up failed: %s", exc, exc_info=True)
+        finally:
+            if not self._initialised:
+                # Let the next /api/status start another attempt rather than
+                # answering "warming" forever.
+                self._warmup_thread = None
 
     def _initialise_services(self) -> None:
         logger.info("Initializing services (wave-parallel)...")

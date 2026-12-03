@@ -39,6 +39,18 @@ max_requests = int(os.getenv('GUNICORN_MAX_REQUESTS', '3000'))
 max_requests_jitter = int(os.getenv('GUNICORN_MAX_REQUESTS_JITTER', '300'))
 
 
+def post_worker_init(worker):
+    """Load the services in the background as soon as the worker is up (#658).
+
+    Without this the first request (formerly the healthcheck) paid for the
+    whole multi-minute cache load while holding a request thread.
+    """
+    try:
+        worker.wsgi.container.start_background_init()
+    except Exception as e:  # requests still initialise lazily
+        worker.log.warning("Could not start service warm-up: %s", e)
+
+
 def pre_request(worker, req):
     """Defer a max_requests recycle while a background job thread runs.
 

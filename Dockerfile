@@ -76,8 +76,10 @@ USER rideopt
 
 EXPOSE ${APP_PORT}
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
-    CMD curl -f http://localhost:${APP_PORT}/api/status || exit 1
+# /healthz answers without loading any data (#658); /api/status says
+# "warming" until the services have loaded.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD curl -f http://localhost:${APP_PORT}/healthz || exit 1
 
 # Lowest best-effort I/O priority, so the Pi's interactive apps get the SD
 # card first (#691). The rootless container can't get an io cgroup weight:

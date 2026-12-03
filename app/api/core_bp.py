@@ -55,9 +55,18 @@ def get_csrf_token():
 
 @bp.route('/status')
 def get_status():
-    """Get system health and data freshness status."""
+    """Get system health and data freshness status.
+
+    While the services are still loading (minutes on the Pi after a boot or
+    worker recycle) this answers "warming" at once instead of blocking a
+    request thread on the init lock (#658). Liveness is /healthz.
+    """
     container = current_app.container
-    container.initialise()
+    if not container.is_initialised:
+        container.start_background_init()
+        return jsonify({'status': 'warming',
+                        'message': 'Services are loading',
+                        'timestamp': datetime.now().isoformat()})
 
     analysis_service = container.analysis_service
     if analysis_service is None:

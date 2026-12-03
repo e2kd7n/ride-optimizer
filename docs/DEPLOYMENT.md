@@ -170,7 +170,12 @@ podman-compose logs -f
 podman-compose ps
 podman stats ride-optimizer
 
-# Manual health check — on the Pi, straight to the app:
+# Liveness (what the container healthcheck uses; answers while the services
+# are still loading after a boot or worker recycle, #658):
+curl -s http://127.0.0.1:18083/healthz
+
+# Data freshness — {"status": "warming"} until the services have loaded.
+# On the Pi, straight to the app:
 curl -s http://127.0.0.1:18083/api/status
 # ...or from the LAN through the front door (local CA, so -k):
 curl -k https://ride.local/api/status

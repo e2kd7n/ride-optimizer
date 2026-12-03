@@ -121,6 +121,14 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         # load its results here. Throttled to a stat every few seconds.
         app.container.analysis_results.maybe_check()
 
+    @app.route('/healthz')
+    @limiter.exempt
+    def healthz():
+        # Liveness only: answers while the services are still loading, so the
+        # container healthcheck never waits on (or triggers) the multi-minute
+        # cache load (#658). Data freshness is /api/status.
+        return {'status': 'ok', 'ready': app.container.is_initialised}
+
     # --- blueprints ---
     _register_blueprints(app)
 
