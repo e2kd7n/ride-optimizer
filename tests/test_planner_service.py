@@ -636,11 +636,11 @@ class TestWeatherCacheMemoization:
         for ride in scored:
             assert ride['weather']
 
-    def test_same_location_different_days_each_fetch_once(
+    def test_one_lookup_covers_every_day(
         self, planner_service, mock_hilly_ride, mock_flat_ride,
     ):
-        """Same shared location, but two different target dates — each date is
-        its own cache entry, so this should be 2 calls, not 1 and not 4."""
+        """One forecast call returns every day, so scoring two days fetches
+        the location once and each day reads its own entry (#694)."""
         planner_service.initialize([mock_hilly_ride, mock_flat_ride])
         today = date.today()
         weather_cache = {}
@@ -659,14 +659,16 @@ class TestWeatherCacheMemoization:
         ]
         with patch.object(planner_service.weather_service, 'get_daily_forecast',
                            return_value=mock_forecast) as mock_fetch:
-            planner_service._score_rides_for_day(
+            day1 = planner_service._score_rides_for_day(
                 [mock_hilly_ride, mock_flat_ride], today, None, weather_cache,
             )
-            planner_service._score_rides_for_day(
+            day2 = planner_service._score_rides_for_day(
                 [mock_hilly_ride, mock_flat_ride], today + timedelta(days=1), None, weather_cache,
             )
 
-        assert mock_fetch.call_count == 2
+        assert mock_fetch.call_count == 1
+        assert day1[0]['weather']['temperature_c'] == 22.0
+        assert day2[0]['weather']['temperature_c'] == 20.0
 
     def test_cache_is_scoped_to_a_single_call_not_shared_across_instances(
         self, planner_service, mock_hilly_ride, app,
@@ -1059,3 +1061,61 @@ class TestWeatherScoreCalculation:
         weather = {'temperature_c': 20, 'wind_speed': 0, 'precipitation_mm': 10}
         score = planner_service._calculate_weather_score(weather)
         assert score < 0.7
+
+
+class TestForecastAtHomeOrWork:
+    """#694: forecasts come only from the configured home and work locations,
+    each ride using whichever is nearer its start."""
+
+    HOME, WORK = (41.88, -87.63), (42.05, -87.68)
+
+    def _service(self, settings):
+        config = Mock(spec=ConfigManager)
+        config.get = Mock(side_effect=lambda key, default=None: settings.get(key, default))
+        with patch('app.services.planner_service.ConfigManager.get_instance', return_value=config),              patch('app.services.planner_service.WeatherService'):
+            return PlannerService()
+
+    def _ride(self, aid, start):
+        ride = Mock(spec=LongRide)
+        ride.activity_id, ride.start_location = aid, start
+        return ride
+
+    def _settings(self, home=True, work=True):
+        out = {}
+        if home:
+            out.update({'location.home.latitude': self.HOME[0], 'location.home.longitude': self.HOME[1]})
+        if work:
+            out.update({'location.work.latitude': str(self.WORK[0]), 'location.work.longitude': str(self.WORK[1])})
+        return out
+
+    def test_each_ride_uses_the_nearer_location_and_each_is_fetched_once(self):
+        svc = self._service(self._settings())
+        svc.weather_service.get_daily_forecast.side_effect =             lambda lat, lon, days: [{'at': (lat, lon)}] * days
+        rides = [self._ride(1, (41.90, -87.62)),        # near home
+                 self._ride(2, (42.06, -87.70)),        # near work
+                 self._ride(3, (35.91, -78.89)),        # far away: still the nearer of the two
+                 self._ride(4, (41.70, -87.60))]
+        cache, today = {}, date.today()
+        got = [svc._get_weather_for_ride(r, today + timedelta(days=d), cache)['at']
+               for d in range(3) for r in rides]
+        assert got[:4] == [self.HOME, self.WORK, self.HOME, self.HOME]
+        assert svc.weather_service.get_daily_forecast.call_count == 2
+        assert {c.args for c in svc.weather_service.get_daily_forecast.call_args_list} == {self.HOME, self.WORK}
+
+    def test_home_only(self):
+        svc = self._service(self._settings(work=False))
+        svc.weather_service.get_daily_forecast.return_value = [{'at': 'home'}]
+        assert svc._get_weather_for_ride(self._ride(1, (42.06, -87.70)), date.today(), {}) == {'at': 'home'}
+
+    def test_no_locations_configured_means_no_lookups(self):
+        svc = self._service({'location.home.latitude': '${HOME_LATITUDE}'})
+        assert svc._get_weather_for_ride(self._ride(1, (41.9, -87.6)), date.today(), {}) == {}
+        svc.weather_service.get_daily_forecast.assert_not_called()
+
+    def test_failed_lookup_is_not_retried_per_ride(self):
+        svc = self._service(self._settings(work=False))
+        svc.weather_service.get_daily_forecast.return_value = None
+        cache = {}
+        for aid in range(5):
+            assert svc._get_weather_for_ride(self._ride(aid, (41.9, -87.6)), date.today(), cache) == {}
+        assert svc.weather_service.get_daily_forecast.call_count == 1

@@ -8,6 +8,8 @@ This service provides intelligent long ride recommendations based on:
 - Historical performance
 """
 
+import math
+
 from src.secure_logger import SecureLogger
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime, timedelta
@@ -57,6 +59,9 @@ class PlannerService:
     # #519 — climbing profile each workout type is best served by. Hard
     # efforts benefit from sustained climbs; easy/recovery days are better
     # served by a route that doesn't add unplanned intensity.
+    # One forecast lookup covers every day the planner scores (#694).
+    _FORECAST_DAYS = 7
+
     _HILLY_WORKOUT_TYPES = {'Threshold', 'VO2Max', 'Sprint', 'Anaerobic'}
     _FLAT_WORKOUT_TYPES = {'Endurance', 'Recovery'}
     _HILLY_TARGET_M_PER_KM = 20.0
@@ -225,12 +230,9 @@ class PlannerService:
             recommendations = []
             today = datetime.now().date()
 
-            # Scored per (rounded lat/lon, date) for the lifetime of this call only
-            # (#554) — filtered_rides can be hundreds of entries that mostly share
-            # a handful of real-world start locations (e.g. home), so without this
-            # _get_weather_for_ride() below fires one external API call per ride
-            # per day even when most of those calls are for the exact same spot.
-            weather_cache: Dict[Tuple[float, float, str], Dict[str, Any]] = {}
+            # Daily forecasts for the home/work locations, fetched at most once
+            # each for the lifetime of this call (#554, #694).
+            weather_cache: Dict[Tuple[float, float], List[Dict[str, Any]]] = {}
 
             for day_offset in range(forecast_days):
                 target_date = today + timedelta(days=day_offset)
@@ -754,7 +756,7 @@ class PlannerService:
                             rides: List[LongRide],
                             target_date: datetime.date,
                             location: Optional[Tuple[float, float]],
-                            weather_cache: Dict[Tuple[float, float, str], Dict[str, Any]]) -> List[Dict[str, Any]]:
+                            weather_cache: Dict[Tuple[float, float], List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
         """
         Score rides for a specific day based on weather and other factors.
 
@@ -813,62 +815,62 @@ class PlannerService:
         scored_rides.sort(key=lambda r: r['score'], reverse=True)
         return scored_rides
     
+    def _forecast_locations(self) -> List[Tuple[float, float]]:
+        """The configured home and work locations (Settings), the only places
+        the planner fetches forecasts for (#694). Unset ones are skipped."""
+        locations = []
+        for which in ('home', 'work'):
+            try:
+                locations.append((float(self.config.get(f'location.{which}.latitude')),
+                                  float(self.config.get(f'location.{which}.longitude'))))
+            except (TypeError, ValueError):
+                continue
+        return locations
+
     def _get_weather_for_ride(self, ride: LongRide, target_date: datetime.date,
-                             weather_cache: Dict[Tuple[float, float, str], Dict[str, Any]]) -> Dict[str, Any]:
+                             weather_cache: Dict[Tuple[float, float], List[Dict[str, Any]]]) -> Dict[str, Any]:
         """
-        Get weather forecast for a ride on a specific date.
+        The forecast for a ride on a date: the forecast at whichever of the
+        configured home or work locations is nearer the ride's start.
+
+        Forecasts used to be fetched at each ride's own start point, one
+        lookup per ride and day: ~1,400 lookups and ~95 s for one request on
+        the rider's ~750 long rides (#694). Now there are at most two
+        locations, each fetched once per call for every forecast day.
 
         Args:
-            ride: LongRide object with coordinates
+            ride: LongRide to get weather for
             target_date: Date to get forecast for
-            weather_cache: Per-call memo keyed by (rounded lat, rounded lon, date) —
-                see get_recommendations (#554). Rides sharing a start location
-                (e.g. home) collapse onto the same cache entry instead of each
-                firing its own external API call.
+            weather_cache: Per-call memo of daily forecast lists keyed by
+                location; get_recommendations passes a fresh one each call.
 
         Returns:
-            Dictionary with weather data including comfort_score and cycling_favorability
+            Dictionary with weather data including comfort_score and
+            cycling_favorability, or {} when there's no forecast (no home or
+            work location configured, a past date, or a failed lookup).
         """
         try:
-            # Calculate days ahead for forecast
             days_ahead = (target_date - datetime.now().date()).days
-
             if days_ahead < 0:
                 logger.warning(f"Cannot get forecast for past date: {target_date}")
                 return {}
 
-            # Get forecast for ride start location
-            lat, lon = ride.start_location
-
-            cache_key = (round(lat, 3), round(lon, 3), target_date.isoformat())
-            if cache_key in weather_cache:
-                return weather_cache[cache_key]
-
-            # Use the service-level forecast (not the raw WeatherFetcher) —
-            # WeatherService.get_daily_forecast() enriches each day with a
-            # real comfort_score/cycling_favorability via
-            # _normalize_daily_forecast_keys(); the raw fetcher's dicts use
-            # temp_max_c/wind_speed_max_kph/precipitation_sum_mm, which the
-            # old _weather_data_to_dict() here read as temperature/wind_speed/
-            # precipitation — a total key mismatch that silently produced a
-            # fixed comfort_score of 1.0 ("favorable") for every ride,
-            # regardless of actual forecast.
-            forecast_data = self.weather_service.get_daily_forecast(lat, lon, days=min(days_ahead + 1, 7))
-
-            if not forecast_data:
-                logger.warning(f"No forecast data available for {target_date}")
-                weather_cache[cache_key] = {}
+            locations = self._forecast_locations()
+            if not locations:
                 return {}
+            lat, lon = ride.start_location
+            scale = math.cos(math.radians(lat))
+            location = min(locations, key=lambda loc: (loc[0] - lat) ** 2
+                           + ((loc[1] - lon) * scale) ** 2)
 
-            # Find the forecast for target date (forecast_data is a list of daily forecasts)
-            if days_ahead < len(forecast_data):
-                result = forecast_data[days_ahead]
-                weather_cache[cache_key] = result
-                return result
-
-            logger.warning(f"Forecast not available for day {days_ahead}")
-            weather_cache[cache_key] = {}
-            return {}
+            if location not in weather_cache:
+                # Use the service-level forecast (not the raw WeatherFetcher):
+                # WeatherService.get_daily_forecast() adds a real
+                # comfort_score/cycling_favorability to each day.
+                weather_cache[location] = self.weather_service.get_daily_forecast(
+                    location[0], location[1], days=self._FORECAST_DAYS) or []
+            forecast = weather_cache[location]
+            return forecast[days_ahead] if days_ahead < len(forecast) else {}
 
         except Exception as e:
             logger.error(f"Failed to get weather for ride {ride.activity_id}: {e}", exc_info=True)
