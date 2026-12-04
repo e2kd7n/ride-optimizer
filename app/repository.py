@@ -29,11 +29,12 @@ from __future__ import annotations
 import re
 import threading
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.geometry_codec import coords_from
+from src.geometry_codec import coords_from, decode_coords, encode_coords
 from src.json_storage import JSONStorage
 from src.secure_logger import SecureLogger
 
@@ -47,12 +48,45 @@ STALE_AFTER_HOURS = 24
 # Deserialising the analysis outputs (shared with AnalysisService)
 # ---------------------------------------------------------------------------
 
-def route_from_dict(data: Dict[str, Any]):
+class _EncodedTrack:
+    """Keeps `coordinates` as an encoded polyline and decodes it on each read.
+
+    A decoded track costs ~100 bytes a point as Python tuples; the encoded
+    string ~6. The web worker holds ~1M points of group-member and long-ride
+    tracks it only reads one ride at a time (detail views), so it keeps those
+    encoded (#693). Representative routes, which every map draws, stay
+    decoded. Treat what a read returns as a fresh list.
+    """
+
+    @property
+    def coordinates(self):
+        return decode_coords(self._encoded)
+
+    @coordinates.setter
+    def coordinates(self, value):
+        self._encoded = value if isinstance(value, str) else encode_coords(value)
+
+
+@lru_cache(maxsize=None)
+def _encoded_class(base):
+    return type(f'Stored{base.__name__}', (_EncodedTrack, base), {})
+
+
+def _track(data: Dict[str, Any], lazy: bool):
+    """The coordinates argument: decoded, or (lazy) the encoded polyline."""
+    if lazy and isinstance(data.get('polyline'), str):
+        return data['polyline']
+    return coords_from(data)
+
+
+def route_from_dict(data: Dict[str, Any], lazy: bool = False):
+    """A Route; with `lazy`, one whose track stays encoded until read."""
     from src.route_analyzer import Route
-    return Route(
+    cls = _encoded_class(Route) if lazy else Route
+    return cls(
         activity_id=data['activity_id'],
         direction=data['direction'],
-        coordinates=coords_from(data),
+        coordinates=_track(data, lazy),
         distance=data['distance'],
         duration=data['duration'],
         elevation_gain=data['elevation_gain'],
@@ -63,12 +97,14 @@ def route_from_dict(data: Dict[str, Any]):
     )
 
 
-def route_group_from_dict(data: Dict[str, Any]):
+def route_group_from_dict(data: Dict[str, Any], lazy: bool = False):
+    """A RouteGroup; with `lazy`, member tracks stay encoded (the representative
+    route is always decoded)."""
     from src.route_analyzer import RouteGroup
     return RouteGroup(
         id=data['id'],
         direction=data['direction'],
-        routes=[route_from_dict(r) for r in data.get('routes', [])],
+        routes=[route_from_dict(r, lazy) for r in data.get('routes', [])],
         representative_route=route_from_dict(data['representative_route']),
         frequency=data['frequency'],
         name=data.get('name'),
@@ -77,12 +113,14 @@ def route_group_from_dict(data: Dict[str, Any]):
     )
 
 
-def long_ride_from_dict(data: Dict[str, Any]):
+def long_ride_from_dict(data: Dict[str, Any], lazy: bool = False):
+    """A LongRide; with `lazy`, one whose track stays encoded until read."""
     from src.long_ride_analyzer import LongRide
-    return LongRide(
+    cls = _encoded_class(LongRide) if lazy else LongRide
+    return cls(
         activity_id=data['activity_id'],
         name=data['name'],
-        coordinates=coords_from(data),
+        coordinates=_track(data, lazy),
         distance=data['distance'],
         duration=data['duration'],
         elevation_gain=data['elevation_gain'],
@@ -121,8 +159,11 @@ class AnalysisOutputs:
     activities_count: int = 0
 
 
-def load_analysis_outputs(storage: JSONStorage) -> AnalysisOutputs:
+def load_analysis_outputs(storage: JSONStorage, lazy_tracks: bool = False) -> AnalysisOutputs:
     """Read and deserialise the analysis outputs through `storage`.
+
+    `lazy_tracks` keeps group-member and long-ride tracks encoded until read
+    (the web worker's RideRepository); the analysis itself wants them decoded.
 
     A group or ride list in an older format that no longer deserialises is
     kept as raw dicts rather than dropped. Storage errors propagate.
@@ -135,7 +176,7 @@ def load_analysis_outputs(storage: JSONStorage) -> AnalysisOutputs:
     route_groups = home = work = None
     if routes_data.get('route_groups'):
         try:
-            route_groups = [route_group_from_dict(rg) for rg in routes_data['route_groups']]
+            route_groups = [route_group_from_dict(rg, lazy_tracks) for rg in routes_data['route_groups']]
             logger.info(f"Loaded {len(route_groups)} route groups from cache")
         except Exception as e:
             logger.warning(f"Could not deserialize route groups (stale format?): {e}")
@@ -147,7 +188,7 @@ def load_analysis_outputs(storage: JSONStorage) -> AnalysisOutputs:
     long_rides = None
     if long_data.get('long_rides'):
         try:
-            long_rides = [long_ride_from_dict(lr) for lr in long_data['long_rides']]
+            long_rides = [long_ride_from_dict(lr, lazy_tracks) for lr in long_data['long_rides']]
             logger.info(f"Loaded {len(long_rides)} long rides from cache")
         except Exception as e:
             logger.warning(f"Could not deserialize long rides (stale format?): {e}")
@@ -300,7 +341,7 @@ class RideRepository:
                 return current[1]
             logger.info("Loading analysis outputs from cache...")
             try:
-                outputs = load_analysis_outputs(self.storage)
+                outputs = load_analysis_outputs(self.storage, lazy_tracks=True)
             except Exception as e:
                 # Published anyway, so a bad file isn't re-read per request;
                 # the next write to it changes the stamp.

@@ -9,7 +9,6 @@ from typing import List, Tuple, Optional, Dict
 from dataclasses import dataclass
 
 import numpy as np
-from sklearn.cluster import DBSCAN
 from geopy.distance import geodesic
 
 from .data_fetcher import Activity
@@ -103,6 +102,7 @@ class LocationFinder:
         coords = np.array([[ep['lat'], ep['lon']] for ep in endpoints])
         
         # Apply DBSCAN
+        from sklearn.cluster import DBSCAN  # imported lazily: the web worker never needs it (#693)
         clustering = DBSCAN(eps=self.eps, min_samples=self.min_samples).fit(coords)
         
         # Group endpoints by cluster

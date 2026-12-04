@@ -66,10 +66,10 @@ class TestAnalysisOutputs:
         calls = []
         real = repository_mod.load_analysis_outputs
 
-        def slow(storage):
+        def slow(storage, **kw):
             calls.append(1)
             time.sleep(0.2)
-            return real(storage)
+            return real(storage, **kw)
 
         monkeypatch.setattr(repository_mod, 'load_analysis_outputs', slow)
         threads = [threading.Thread(target=repo.get_route_groups) for _ in range(4)]
@@ -84,7 +84,7 @@ class TestAnalysisOutputs:
         (tmp_path / 'route_groups.json').write_text('{}')
         calls = []
 
-        def broken(storage):
+        def broken(storage, **kw):
             calls.append(1)
             raise OSError('disk error')
 

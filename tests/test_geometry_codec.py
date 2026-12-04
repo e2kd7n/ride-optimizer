@@ -102,3 +102,45 @@ class TestResultFiles:
              'frequency': 1}]}, indent=2))
         group = RideRepository(str(tmp_path)).get_route_groups()[0]
         assert group.representative_route.coordinates == [tuple(p) for p in pts]
+
+
+class TestLazyTracks:
+    """The worker keeps member and long-ride tracks encoded until read (#693)."""
+
+    saved = TestResultFiles.saved
+
+    def test_repository_keeps_member_and_long_ride_tracks_encoded(self, saved):
+        tmp_path, pts = saved
+        repo = RideRepository(str(tmp_path))
+        group = repo.get_route_groups()[0]
+        member, ride = group.routes[0], repo.get_long_rides()[0]
+        assert isinstance(member._encoded, str) and isinstance(ride._encoded, str)
+        assert member.coordinates == pts and ride.coordinates == pts
+        assert isinstance(member, Route) and isinstance(ride, LongRide)
+        # Representative routes are drawn on every map: kept decoded.
+        assert '_encoded' not in vars(group.representative_route)
+        assert group.representative_route.coordinates == pts
+
+    def test_analysis_service_loads_decoded(self, saved):
+        tmp_path, _ = saved
+        out = load_analysis_outputs(JSONStorage(str(tmp_path)))
+        assert type(out.route_groups[0].routes[0]) is Route
+        assert type(out.long_rides[0]) is LongRide
+
+    def test_assigning_a_list_reencodes(self, saved):
+        tmp_path, _ = saved
+        ride = RideRepository(str(tmp_path)).get_long_rides()[0]
+        ride.coordinates = [(1.0, 2.0), (1.5, 2.5)]
+        assert ride.coordinates == [(1.0, 2.0), (1.5, 2.5)]
+
+
+def test_web_app_does_not_import_analysis_only_libraries():
+    """sklearn, scipy, stravalib and icalendar load only when used (#693)."""
+    import subprocess
+    import sys
+    code = ("import sys, src.route_analyzer, src.data_fetcher, src.auth_secure, "
+            "app.repository, app.services.trainerroad_service, app.services.commute_service\n"
+            "print(sorted(m for m in ('sklearn', 'scipy', 'pandas', 'stravalib', 'icalendar') "
+            "if m in sys.modules))")
+    out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip().splitlines()[-1] == '[]'

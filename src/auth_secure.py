@@ -24,6 +24,10 @@ import secrets
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from stravalib.client import Client
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone
@@ -33,7 +37,6 @@ if sys.platform != 'win32':
     import fcntl
 from time import time as current_time
 
-from stravalib.client import Client
 from cryptography.fernet import Fernet
 
 logger = SecureLogger(__name__)
@@ -432,6 +435,7 @@ class SecureStravaAuthenticator:
         Returns:
             Authorization URL string
         """
+        from stravalib.client import Client  # imported lazily (#693)
         client = Client()
         
         # Generate cryptographically secure state token
@@ -459,6 +463,7 @@ class SecureStravaAuthenticator:
         Returns:
             Dictionary containing access token and refresh token
         """
+        from stravalib.client import Client  # imported lazily (#693)
         client = Client()
         token_response = client.exchange_code_for_token(
             client_id=self.client_id,
@@ -495,6 +500,7 @@ class SecureStravaAuthenticator:
         Returns:
             Dictionary containing new access token
         """
+        from stravalib.client import Client  # imported lazily (#693)
         client = Client()
         token_response = client.refresh_access_token(
             client_id=self.client_id,
@@ -613,7 +619,7 @@ class SecureStravaAuthenticator:
         
         return code_container['code']
     
-    def get_authenticated_client(self) -> Client:
+    def get_authenticated_client(self) -> 'Client':
         """
         Get authenticated Strava client.
         
@@ -635,6 +641,7 @@ class SecureStravaAuthenticator:
 
         # Create client with full token info for auto-refresh feature
         # This eliminates warnings about missing refresh_token and token_expires
+        from stravalib.client import Client
         client = Client(
             access_token=tokens['access_token'],
             refresh_token=tokens['refresh_token']
@@ -645,7 +652,7 @@ class SecureStravaAuthenticator:
         return client
 
 
-def get_authenticated_client(config) -> Client:
+def get_authenticated_client(config) -> 'Client':
     """
     Get authenticated Strava client using configuration.
     

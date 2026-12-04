@@ -13,9 +13,12 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional, Dict, Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from stravalib.client import Client
 from dataclasses import dataclass, asdict
 
-from stravalib.client import Client
 
 from src.secure_logger import SecureLogger
 from src.json_storage import JSONStorage, secure_chmod
@@ -343,7 +346,7 @@ def find_cross_source_duplicate(
 class StravaDataFetcher:
     """Fetches and caches activity data from Strava API."""
     
-    def __init__(self, client: Client, config, use_test_cache: bool = False):
+    def __init__(self, client: 'Client', config, use_test_cache: bool = False):
         """
         Initialize data fetcher.
         

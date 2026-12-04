@@ -8,10 +8,12 @@ along part of another can be linked to it without being merged into it (#615).
 """
 
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy import sparse
-from scipy.spatial import cKDTree
+
+if TYPE_CHECKING:
+    from scipy.spatial import cKDTree
 
 
 # ---------------------------------------------------------------------------
@@ -95,8 +97,9 @@ class PreparedTrack:
         self._tree = None
 
     @property
-    def tree(self) -> cKDTree:
+    def tree(self) -> 'cKDTree':
         if self._tree is None:
+            from scipy.spatial import cKDTree  # imported lazily: the web worker never needs it (#693)
             self._tree = cKDTree(self.dense)
         return self._tree
 
@@ -216,6 +219,7 @@ def possible_match_pairs(tracks: list, max_p95_m: float, min_coverage: float) ->
         rows = np.repeat(np.arange(n), [len(k) for k in key_lists])
         cols = np.searchsorted(columns, np.concatenate(key_lists))
         vals = np.concatenate(values) if values is not None else np.ones(len(rows))
+        from scipy import sparse  # imported lazily: the web worker never needs it (#693)
         return sparse.csr_matrix((vals, (rows, cols)), shape=(n, len(columns)))
 
     reach_cov, reach_p95 = reach(COVERAGE_RADIUS_M), reach(max_p95_m)
@@ -350,6 +354,7 @@ def coverage_bound_pairs(cells: list, min_mutual: float, min_either: float,
         indices = np.concatenate([np.searchsorted(used, c).astype(np.int32) for c in column_lists])
         data = (np.concatenate(value_lists).astype(np.float32) if value_lists is not None
                 else np.ones(len(indices), dtype=np.float32))
+        from scipy import sparse
         return sparse.csr_matrix((data, indices, indptr), shape=(n, len(used)))
 
     shares = matrix([c[0] for c in cells], [c[1] for c in cells])

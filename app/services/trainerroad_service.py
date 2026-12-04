@@ -18,8 +18,11 @@ import re
 import socket
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from icalendar import Event
 from datetime import datetime, timedelta, date
-from icalendar import Calendar, Event
 from urllib.parse import urlparse, urljoin
 from requests.adapters import HTTPAdapter
 from urllib3.poolmanager import PoolManager
@@ -374,6 +377,7 @@ class TrainerRoadService:
             return []
 
         try:
+            from icalendar import Calendar  # imported lazily (#693)
             cal = Calendar.from_ical(ics_content)
             workouts = []
 
@@ -396,7 +400,7 @@ class TrainerRoadService:
             logger.error(f"Error parsing ICS feed: {e}", exc_info=True)
             return []
 
-    def _parse_event(self, event: Event) -> Optional[Dict[str, Any]]:
+    def _parse_event(self, event: 'Event') -> Optional[Dict[str, Any]]:
         try:
             summary = str(event.get('summary', ''))
             description = str(event.get('description', ''))
