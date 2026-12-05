@@ -49,13 +49,14 @@ logging.getLogger(__name__).setLevel(logging.INFO)
 logger = SecureLogger(__name__)
 
 # RSS + swap a gunicorn worker may hold before the check warns (#690/#691).
-# Derived, not a guess: the container's 1536 MB cap minus the nightly
-# analysis process's ~940 MB peak (#657). Past it, the nightly run no longer
-# fits beside the worker. Measured on pi4 2026-12-01: the worker sits at
-# ~504 MB with its caches loaded (it used to creep past 1.2 GB). If the
-# warning fires routinely, the worker is growing faster than the daily
+# Derived, not a guess: the container's 1024 MB cap minus the nightly
+# analysis process's ~730 MB peak (#657, measured 2026-12-05), rounded
+# down. Past it, the nightly run no longer fits beside the worker.
+# Measured on pi4 2026-12-04: the worker sits at 106-135 MB after #693
+# (it was ~380-500 MB, and used to creep past 1.2 GB). If the warning
+# fires routinely, the worker is growing faster than the daily
 # max_requests recycle, which is the regression this check is for.
-DEFAULT_WORKER_MEMORY_BUDGET_MB = 600
+DEFAULT_WORKER_MEMORY_BUDGET_MB = 250
 
 
 def check_disk_space():

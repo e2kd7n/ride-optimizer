@@ -68,13 +68,13 @@ The systemd timer (see below) pulls nightly at 00:45 and redeploys only if the i
 
 The Pi 4 (1.8 GB RAM, swap on the SD card) also runs mealplanner, couponclipper and the front door, so ride-optimizer is set up to yield:
 
-- **Memory:** `mem_limit: 1536m` plus `--memory-swap 1792m` from `scripts/compose-up.sh` (at most 256 MB of swap). Without the swap cap podman allows another 1.5 GB, and a growing worker once filled the Pi's whole 1 GB swap. The full analysis runs in its own short-lived process (`app/jobs/analysis_process.py`, #657), and gunicorn recycles the worker about once a day (`max_requests`), waiting for any running fetch/sync job.
+- **Memory:** `mem_limit: 1024m` plus `--memory-swap 1280m` from `scripts/compose-up.sh` (at most 256 MB of swap). The cap fits the web worker (~110-135 MB idle, #693) beside the nightly analysis (~730 MB peak); lower it only after measuring both. Without the swap cap podman allows twice the limit again, and a growing worker once filled the Pi's whole 1 GB swap. The full analysis runs in its own short-lived process (`app/jobs/analysis_process.py`, #657), and gunicorn recycles the worker about once a day (`max_requests`), waiting for any running fetch/sync job.
 - **CPU:** `cpu_shares: 512`, half the default weight.
 - **Disk I/O:** gunicorn runs under `ionice -c2 -n7` (Dockerfile `CMD`) and every cron job and the analysis process under `nice -n 10 ionice -c3`. A rootless container can't get an io cgroup weight (`--blkio-weight`): the user slice only delegates cpu, memory and pids.
 - **Schedule:** nothing runs 01:00–03:00 (the Pi's backups). The daily analysis is at 04:30.
 - **Restarts:** `--stop-timeout 30` above gunicorn's 20 s `graceful_timeout`, so `podman restart` no longer ends in SIGKILL.
 - **Logs:** host logrotate, installed once with `sudo ./scripts/install-log-rotation.sh`.
-- **Monitoring:** the 2-hourly health check records the worker's RSS + swap and the container's cgroup memory in `health_status.json`, and warns past 600 MB (`WORKER_MEMORY_BUDGET_MB`).
+- **Monitoring:** the 2-hourly health check records the worker's RSS + swap and the container's cgroup memory in `health_status.json`, and warns past 250 MB (`WORKER_MEMORY_BUDGET_MB`).
 
 Check the container settings with:
 
