@@ -7,6 +7,7 @@ Routes:
   POST /api/planner/analyze
   GET  /api/exploration/tiles
   GET  /api/exploration/roadless-tiles
+  GET  /api/exploration/achievements
   POST /api/exploration/invalidate
   POST /api/exploration/route
   POST /api/exploration/verify-tiles
@@ -207,6 +208,30 @@ def exploration_tiles():
     else:
         result = svc.get_tile_coverage_all(zoom=zoom)
 
+    status_code = 200 if result.get('status') == 'success' else 500
+    return jsonify(result), status_code
+
+
+@bp.route('/exploration/achievements')
+@limiter.limit(_rate_limit("exploration.rate_limit_tiles", "60 per minute"))
+def exploration_achievements():
+    """The rider's current yard and übersquadrat at one zoom (#637),
+    over the full ride history: 14 = yard / übersquadrat, 17 = yardinho /
+    übersquadratinho. The yard comes back as run-length rows
+    `[[y, x_start, x_end], ...]`; the übersquadrat as its size `n` and the
+    top-left tile `[x, y]` of every tied n×n square. Coverage responses
+    carry `achievements_version`, so the client refetches only when the
+    ride history changes."""
+    from src.coverage_tracker import TILE_ZOOM, SQUADRATINHO_ZOOM
+
+    zoom = request.args.get('zoom', type=int)
+    if zoom is not None and zoom not in (TILE_ZOOM, SQUADRATINHO_ZOOM):
+        return jsonify({
+            'status': 'error',
+            'message': f'zoom must be {TILE_ZOOM} (squadrat) or {SQUADRATINHO_ZOOM} (squadratinho)',
+        }), 400
+
+    result = current_app.container.get_exploration_service().get_achievements(zoom=zoom)
     status_code = 200 if result.get('status') == 'success' else 500
     return jsonify(result), status_code
 

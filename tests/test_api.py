@@ -226,6 +226,31 @@ class TestExplorationTilesAPI:
 
 
 @pytest.mark.unit
+class TestExplorationAchievementsAPI:
+    """GET /api/exploration/achievements — yard and übersquadrat (#637)."""
+
+    def test_default_zoom_is_squadrat(self, client):
+        response = client.get('/api/exploration/achievements')
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['status'] == 'success'
+        assert data['zoom'] == 14
+        assert set(data['yard']) == {'size', 'bbox', 'runs'}
+        assert set(data['ubersquadrat']) == {'n', 'positions', 'position_count'}
+        assert data['achievements_version']
+
+    def test_squadratinho_zoom(self, client):
+        response = client.get('/api/exploration/achievements?zoom=17')
+        assert response.status_code == 200
+        assert response.get_json()['zoom'] == 17
+
+    def test_invalid_zoom_rejected(self, client):
+        response = client.get('/api/exploration/achievements?zoom=15')
+        assert response.status_code == 400
+        assert response.get_json()['status'] == 'error'
+
+
+@pytest.mark.unit
 class TestExplorationInvalidateAPI:
     """Tests for POST /api/exploration/invalidate (#571, #576).
 

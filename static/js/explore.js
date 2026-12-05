@@ -176,6 +176,7 @@ async function getSessionWind() {
 document.addEventListener('DOMContentLoaded', () => {
     initMap();
     initWorker();
+    initAchievementToggles();
     document.getElementById('coverage-type-select').addEventListener('change', () => {
         if (startMarker) debouncedLoadCoverage();
     });
@@ -1008,9 +1009,9 @@ function mergeCoverageResults(results, bounds) {
         // the exact field name the backend agent landed wasn't available
         // when this was written.
         stale: successes.some(r => isStale(r)),
-        // The yard is computed server-side over the full ride history, so
-        // every box carries the same one. Pass the first through unchanged.
-        yard: (successes.find(r => Array.isArray(r.yard)) || {}).yard,
+        // Yard/übersquadrat are full-history (#637), so every box names the
+        // same version of them. Pass the first through unchanged.
+        achievements_version: (successes.find(r => r.achievements_version) || {}).achievements_version,
     };
 }
 
@@ -1500,6 +1501,7 @@ async function loadCoverage() {
         // on a pan/zoom, or the current routes' highlights would vanish.
         if (coverageKey !== _renderedCoverageKey) newTilesLayer.clearLayers();
         renderTiles(coverageData, coverageDataSecondary);
+        syncAchievements();
         _renderedCoverageKey = coverageKey;
         // #582: the backend now always emits an explicit UTC offset
         // (datetime.now(timezone.utc).isoformat() -> "...+00:00", since the
@@ -1568,6 +1570,35 @@ async function loadCoverage() {
     }
 }
 
+/** Fetch the yard/übersquadrat if the coverage just loaded names a version
+ *  we don't have, then redraw and refresh the stats line (#637). Runs after
+ *  the tiles are already on screen, so it never delays them. */
+function syncAchievements() {
+    const results = [coverageData, coverageDataSecondary].filter(Boolean);
+    const zooms = results.map(c => c.zoom || 14);
+    const statsEl = document.getElementById('achievements-stats');
+    window.ExploreAchievements.renderStats(statsEl, zooms);
+    window.ExploreAchievements.sync(results, api).then((changed) => {
+        if (!changed || !coverageData) return;
+        renderTiles(coverageData, coverageDataSecondary);
+        window.ExploreAchievements.renderStats(statsEl,
+            [coverageData, coverageDataSecondary].filter(Boolean).map(c => c.zoom || 14));
+    });
+}
+
+/** "Show yard" / "Show übersquadrat" legend checkboxes (#637). */
+function initAchievementToggles() {
+    for (const [id, kind] of [['toggle-yard', 'yard'], ['toggle-ubersquadrat', 'uber']]) {
+        const box = document.getElementById(id);
+        if (!box) continue;
+        box.checked = window.ExploreAchievements.isShown(kind);
+        box.addEventListener('change', () => {
+            window.ExploreAchievements.setShow(kind, box.checked);
+            if (coverageData) renderTiles(coverageData, coverageDataSecondary);
+        });
+    }
+}
+
 // #579 — below map zoom 10, loadCoverage() requests full-history coverage
 // with no bounds, and drawTileGrid()/renderNewTiles() can end up building one
 // L.rectangle per visited tile: tens of thousands of individual SVG-backed
@@ -1608,6 +1639,9 @@ function tileRectOptions(style, tileCount) {
 //   outline         — heavy, darker line around the yard's edge. Squadrat yard
 //                     is solid, yardinho dashed, so the two outlines can't be
 //                     confused where they overlap.
+//   ubersquadrat    — the largest fully collected square (#637): an outline
+//                     only, in the identity magenta, solid / dashed like the
+//                     yard outlines.
 const TILE_GRID_STYLES = {
     14: {
         tile:     { color: '#0B6FA6', weight: 0.5, fillColor: '#0B6FA6', fillOpacity: 0.28 },
@@ -1615,6 +1649,7 @@ const TILE_GRID_STYLES = {
         yard:     { stroke: false, fillColor: '#0B6FA6', fillOpacity: 0.5 },
         yardBoth: { stroke: false, fillColor: '#0B6FA6', fillOpacity: 0.2 },
         outline:  { color: '#063F5F', weight: 4, opacity: 0.95 },
+        ubersquadrat: { color: '#A8457E', weight: 4, opacity: 0.95 },
     },
     17: {
         tile:     { color: '#7A4FA0', weight: 0.5, fillColor: '#7A4FA0', fillOpacity: 0.3 },
@@ -1622,6 +1657,7 @@ const TILE_GRID_STYLES = {
         yard:     { stroke: false, fillColor: '#7A4FA0', fillOpacity: 0.6 },
         yardBoth: { stroke: false, fillColor: '#7A4FA0', fillOpacity: 0.6 },
         outline:  { color: '#43285C', weight: 2.5, opacity: 0.95, dashArray: '6,4' },
+        ubersquadrat: { color: '#A8457E', weight: 2.5, opacity: 0.95, dashArray: '6,4' },
     },
 };
 
@@ -1635,8 +1671,10 @@ const TILE_GRID_STYLES = {
 let _renderedTilesSignature = null;
 
 function renderTiles(primary, secondary) {
+    const zooms = [primary, secondary].filter(Boolean).map(c => c.zoom || 14);
     const signature = window.ExploreRefine.coverageSignature(primary) + '|' +
-        (secondary ? window.ExploreRefine.coverageSignature(secondary) : '-');
+        (secondary ? window.ExploreRefine.coverageSignature(secondary) : '-') + '|' +
+        window.ExploreAchievements.signature(zooms);
     if (signature === _renderedTilesSignature) return;
     _renderedTilesSignature = signature;
 
@@ -1653,6 +1691,14 @@ function renderTiles(primary, secondary) {
     // added last so it stays visible where it runs along the squadrat one.
     const top = both ? tileLayerSecondary : tileLayer;
     outlines.forEach(o => { if (o) top.addLayer(o); });
+    // Übersquadrat(inho) squares last: an outline only, so it never hides
+    // the yard fill underneath it (#637).
+    for (const zoom of zooms) {
+        const bounds = window.ExploreAchievements.ubersquadratBounds(zoom);
+        if (!bounds) continue;
+        const styles = TILE_GRID_STYLES[zoom] || TILE_GRID_STYLES[14];
+        top.addLayer(L.rectangle(bounds, { ...styles.ubersquadrat, fill: false, interactive: false }));
+    }
 }
 
 /** Draw one zoom level's visited tiles as rectangles, computing each tile's
@@ -1660,11 +1706,13 @@ function renderTiles(primary, secondary) {
  *  Yard tiles get the denser yard fill. Returns the yard's outline polyline
  *  (or null when there's no yard) for the caller to add above all fills.
  *
- *  The yard comes from the server (`coverage.yard`), computed over the full
- *  ride history. Recomputing it from `visited` here would make it depend on
- *  the map view, because `visited` only holds the loaded area's tiles and a
- *  neighbour outside that area looks uncollected. The outline is drawn for
- *  the whole yard, even where it runs past the loaded area. */
+ *  The yard comes from /api/exploration/achievements (#637, via
+ *  ExploreAchievements), computed over the full ride history. Recomputing it
+ *  from `visited` here would make it depend on the map view, because
+ *  `visited` only holds the loaded area's tiles and a neighbour outside that
+ *  area looks uncollected. Until it arrives (or when hidden) no yard is
+ *  drawn. The outline is drawn for the whole yard, even where it runs past
+ *  the loaded area. */
 function drawTileGrid(layerGroup, coverage, both) {
     const visited = coverage && coverage.visited;
     if (!visited || typeof visited !== 'object') return null;
@@ -1672,10 +1720,7 @@ function drawTileGrid(layerGroup, coverage, both) {
     const styles = TILE_GRID_STYLES[zoom] || TILE_GRID_STYLES[14];
     const n = Math.pow(2, zoom);
     const keys = Object.keys(visited);
-    // Fallback for a response without the field (e.g. an older server).
-    const yard = Array.isArray(coverage.yard)
-        ? new Set(coverage.yard)
-        : ExploreRefine.findYard(visited);
+    const yard = window.ExploreAchievements.yardKeys(zoom);
     // #579 — one rectOptions computation per draw call (not per tile) so a
     // large full-history grid shares one canvas renderer instead of paying
     // per-tile DOM cost.

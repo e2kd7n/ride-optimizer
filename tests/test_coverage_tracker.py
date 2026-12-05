@@ -33,6 +33,8 @@ from src.coverage_tracker import (
     _activity_tiles,
     _robust_tile_range,
     find_yard,
+    find_ubersquadrat,
+    _tile_runs,
     TILE_ZOOM,
     SQUADRATINHO_ZOOM,
 )
@@ -424,11 +426,84 @@ class TestFindYard:
         assert find_yard(sorted(tiles, reverse=True)) == ["1,1"]
 
 
-class TestYardIndependentOfViewport:
-    """The yard is a property of the whole ride history. Before this was
-    computed server-side, explore.js derived it from the bbox-clipped
-    `visited` map, so tiles just outside the viewport looked uncollected
-    and the yard shrank, moved or vanished as the map was panned/zoomed."""
+def _brute_ubersquadrat(keys):
+    """Reference: try every n×n square anchored at every tile."""
+    tiles = {tuple(map(int, k.split(","))) for k in keys}
+    best, positions = 0, []
+    for x, y in tiles:
+        n = 1
+        while all((x + i, y + j) in tiles for i in range(n + 1) for j in range(n + 1)):
+            n += 1
+        if n > best:
+            best, positions = n, [(x, y)]
+        elif n == best:
+            positions.append((x, y))
+    if not tiles:
+        return 0, []
+    # A corner of an n-square is also a corner of every smaller one, so
+    # collect every corner whose n-square is full, not just the maximal ones.
+    corners = [(x, y) for x, y in tiles
+               if all((x + i, y + j) in tiles for i in range(best) for j in range(best))]
+    return best, sorted(corners, key=lambda p: (p[1], p[0]))
+
+
+class TestFindUbersquadrat:
+    def test_empty(self):
+        assert find_ubersquadrat(set()) == (0, [])
+
+    def test_single_tile(self):
+        assert find_ubersquadrat({"5,7"}) == (1, [(5, 7)])
+
+    def test_solid_block(self):
+        assert find_ubersquadrat(_block(3, 4, 6, 6)) == (6, [(3, 4)])
+
+    def test_rectangle_reports_every_tied_position(self):
+        n, positions = find_ubersquadrat(_block(0, 0, 5, 3))
+        assert n == 3
+        assert positions == [(0, 0), (1, 0), (2, 0)]
+
+    def test_hole_breaks_the_square(self):
+        tiles = _block(0, 0, 7, 7) - {"3,3"}
+        n, positions = find_ubersquadrat(tiles)
+        assert n == 3
+        # Every 3x3 square whose top-left is in 0..4 x 0..4, minus the
+        # 3x3 block of corners (1..3, 1..3) whose square covers the hole.
+        expected = [(x, y) for y in range(5) for x in range(5)
+                    if not (1 <= x <= 3 and 1 <= y <= 3)]
+        assert positions == expected
+
+    def test_far_away_outlier_ride_does_not_matter(self):
+        home = _block(4800, 6100, 9, 9)
+        trip = {f"{x},100" for x in range(12000, 12040)}  # a long, thin ride far away
+        assert find_ubersquadrat(home | trip) == (9, [(4800, 6100)])
+
+    def test_tuple_keys_and_zoom17_coordinates(self):
+        tiles = {(130000 + x, 100000 + y) for x in range(4) for y in range(4)}
+        assert find_ubersquadrat(tiles) == (4, [(130000, 100000)])
+
+    def test_matches_brute_force_on_random_grids(self):
+        import random
+        for seed in range(150):
+            rnd = random.Random(seed)
+            keys = {f"{rnd.randint(0, 10)},{rnd.randint(0, 10)}"
+                    for _ in range(rnd.randint(0, 110))}
+            assert find_ubersquadrat(keys) == _brute_ubersquadrat(keys), seed
+
+
+class TestTileRuns:
+    def test_rows_and_gaps(self):
+        tiles = {(1, 0), (2, 0), (3, 0), (5, 0), (2, 1)}
+        assert _tile_runs(tiles) == [[0, 1, 3], [0, 5, 5], [1, 2, 2]]
+
+    def test_empty(self):
+        assert _tile_runs(set()) == []
+
+
+class TestAchievements:
+    """Yard and übersquadrat come from the full ride history (#637), never
+    the viewport: before the yard was computed server-side, explore.js
+    derived it from the bbox-clipped `visited` map, so tiles just outside
+    the viewport looked uncollected and the yard shrank as the map moved."""
 
     X0, Y0 = 4800, 6100  # top-left of a 7x7 ridden block at zoom 14
 
@@ -450,34 +525,56 @@ class TestYardIndependentOfViewport:
         eps = 1e-6
         return (s2 + eps, w + eps, n - eps, e2 - eps)
 
-    def test_bbox_over_part_of_yard_returns_whole_yard(self, tracker):
-        full_yard = sorted(_block(self.X0 + 1, self.Y0 + 1, 5, 5))
-        # Only the top-left 3x3 corner is loaded: on its own it has a
-        # single interior tile, which is what the old client computed.
+    def test_yard_and_ubersquadrat(self, tracker):
+        a = tracker.get_achievements(TILE_ZOOM)
+        assert a["zoom"] == TILE_ZOOM
+        assert a["tile_count"] == 49
+        assert a["yard"]["size"] == 25
+        assert a["yard"]["bbox"] == [self.X0 + 1, self.Y0 + 1, self.X0 + 5, self.Y0 + 5]
+        assert a["yard"]["runs"] == [[self.Y0 + r, self.X0 + 1, self.X0 + 5] for r in range(1, 6)]
+        assert a["ubersquadrat"] == {"n": 7, "positions": [[self.X0, self.Y0]], "position_count": 1}
+        assert a["stale"] is False
+
+    def test_empty_history(self, tracker):
+        tracker._tile_index_cache[TILE_ZOOM] = _make_tile_index(set(), set())
+        a = tracker.get_achievements(TILE_ZOOM)
+        assert a["yard"] == {"size": 0, "bbox": None, "runs": []}
+        assert a["ubersquadrat"] == {"n": 0, "positions": [], "position_count": 0}
+
+    def test_coverage_responses_carry_the_version_not_the_yard(self, tracker):
+        version = tracker.get_achievements(TILE_ZOOM)["achievements_version"]
         corner = tracker.get_tile_coverage(self._bbox(self.X0, self.Y0, self.X0 + 2, self.Y0 + 2))
         assert len(corner.visited) == 9
-        assert corner.yard == full_yard
-        assert tracker.get_tile_coverage_all().yard == full_yard
+        d = corner.to_dict()
+        assert "yard" not in d
+        assert d["achievements_version"] == version
+        assert tracker.get_tile_coverage_all().achievements_version == version
 
-    def test_bbox_away_from_yard_still_returns_it(self, tracker):
-        far = tracker.get_tile_coverage(self._bbox(self.X0 + 50, self.Y0 + 50, self.X0 + 52, self.Y0 + 52))
-        assert far.visited == {}
-        assert far.to_dict()["yard"] == sorted(_block(self.X0 + 1, self.Y0 + 1, 5, 5))
-
-    def test_yard_cached_until_index_replaced(self, tracker):
-        bbox = self._bbox(self.X0, self.Y0, self.X0 + 6, self.Y0 + 6)
-        with patch("src.coverage_tracker.find_yard", wraps=find_yard) as spy:
-            tracker.get_tile_coverage(bbox)
-            tracker.get_tile_coverage(bbox)
+    def test_cached_until_index_replaced(self, tracker):
+        with patch("src.coverage_tracker.find_ubersquadrat", wraps=find_ubersquadrat) as spy:
+            first = tracker.get_achievements(TILE_ZOOM)
+            tracker.get_achievements(TILE_ZOOM)
             assert spy.call_count == 1
-            # Copy-on-write update: a new tiles set means a new yard.
+            # Copy-on-write update (e.g. an activity was deleted): new tiles
+            # set, new achievements and a new version.
             index = tracker._tile_index_cache[TILE_ZOOM]
             tracker._tile_index_cache[TILE_ZOOM] = _make_tile_index(
                 set(), {t for t in index["tiles"] if t != (self.X0 + 3, self.Y0 + 3)})
-            result = tracker.get_tile_coverage(bbox)
+            second = tracker.get_achievements(TILE_ZOOM)
             assert spy.call_count == 2
-        assert f"{self.X0 + 3},{self.Y0 + 3}" not in result.yard
-        assert len(result.yard) < 25
+        assert second["achievements_version"] != first["achievements_version"]
+        assert second["yard"]["size"] < 25
+        assert second["ubersquadrat"]["n"] == 3
+
+    def test_version_is_stable_across_equal_indexes(self, tracker):
+        index = tracker._tile_index_cache[TILE_ZOOM]
+        copy = _make_tile_index(set(), set(index["tiles"]))
+        assert CoverageTracker._achievements_version(index) == CoverageTracker._achievements_version(copy)
+
+    def test_soft_invalidate_drops_cached_achievements(self, tracker):
+        tracker.get_achievements(TILE_ZOOM)
+        tracker.invalidate_caches()
+        assert TILE_ZOOM not in tracker._achievements_cache
 
 
 # ── CoverageTracker ─────────────────────────────────────────────

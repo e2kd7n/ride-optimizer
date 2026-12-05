@@ -227,6 +227,10 @@
                                 Yardinho (dashed outline)
                             </span>
                             <span class="d-inline-flex align-items-center gap-1">
+                                <span class="legend-swatch legend-swatch-ubersquadrat"></span>
+                                Übersquadrat (magenta square; dashed = übersquadratinho)
+                            </span>
+                            <span class="d-inline-flex align-items-center gap-1">
                                 <span class="legend-swatch legend-swatch-candidate"></span>
                                 Candidate target area (not claimed yet)
                             </span>
@@ -238,6 +242,18 @@
                                 <span class="legend-line-swatch"></span>
                                 Dashed = quick preview, solid = real road route (colored by direction)
                             </span>
+                        </div>
+                        <!-- Yard / übersquadrat (#637): current values + layer toggles -->
+                        <div class="d-flex flex-wrap align-items-center gap-3 small px-1 achievements-row">
+                            <span class="text-muted d-none" id="achievements-stats" aria-live="polite"></span>
+                            <label class="form-check form-check-inline achievements-toggle mb-0">
+                                <input class="form-check-input" type="checkbox" id="toggle-yard" checked>
+                                <span class="form-check-label">Show yard</span>
+                            </label>
+                            <label class="form-check form-check-inline achievements-toggle mb-0">
+                                <input class="form-check-input" type="checkbox" id="toggle-ubersquadrat" checked>
+                                <span class="form-check-label">Show übersquadrat</span>
+                            </label>
                         </div>
                     </div>
                 </div>
@@ -259,6 +275,7 @@
     <script src="{{ asset_url('/js/common.js') }}"></script>
     <script src="{{ asset_url('/js/api-client.js') }}"></script>
     <script src="{{ asset_url('/js/explore-refine.js') }}"></script>
+    <script src="{{ asset_url('/js/explore-achievements.js') }}"></script>
     <script src="{{ asset_url('/js/explore.js') }}"></script>
     <script src="{{ asset_url('/js/mobile.js') }}"></script>
 

@@ -404,6 +404,16 @@ class APIClient {
     }
 
     /**
+     * The rider's yard and übersquadrat at one zoom (14 or 17), over the full
+     * ride history (#637). Served from memory once the server has prewarmed
+     * it; the first computation after a restart can take a few seconds at
+     * zoom 17 on the Pi, hence the longer timeout.
+     */
+    async getAchievements(zoom) {
+        return this.fetch(`/exploration/achievements?zoom=${encodeURIComponent(zoom)}`, { timeoutMs: 30000 });
+    }
+
+    /**
      * Open-water tiles for one bbox or an array of bboxes, all in one
      * request (#604) — the backend fetches/caches water per snapped grid
      * cell itself, so the caller shouldn't multiply requests by box count.

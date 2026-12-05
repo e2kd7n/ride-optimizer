@@ -143,6 +143,25 @@
             background: rgba(122, 79, 160, 0.6);
             border: 2px dashed #43285C;
         }
+        /* Übersquadrat(inho) (#637): outline only — ubersquadrat in TILE_GRID_STYLES */
+        .legend-swatch-ubersquadrat {
+            background: transparent;
+            border: 3px solid #A8457E;
+        }
+        /* Layer toggles: whole label is the tap target, 48px tall (grid contract). */
+        .achievements-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            min-height: 48px;
+            margin-right: 0;
+            padding-left: 0;
+            cursor: pointer;
+        }
+        .achievements-toggle .form-check-input {
+            float: none;
+            margin: 0;
+        }
         /* Candidate target zone (#529) — matches TILE_STYLE_CANDIDATE in explore.js */
         .legend-swatch-candidate {
             background: rgba(138, 143, 152, 0.12);

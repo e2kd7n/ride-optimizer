@@ -198,6 +198,92 @@ def find_yard(tile_keys) -> List[str]:
     return sorted(f"{x},{y}" for x, y in best)
 
 
+#: Packs a tile (x, y) into one int64 for find_ubersquadrat: x * 2**20 + y.
+#: Zoom-17 coordinates are < 2**17, so x and y never collide.
+_UBER_KEY_SHIFT = 1 << 20
+
+
+def _sorted_contains(keys: np.ndarray, queries: np.ndarray) -> np.ndarray:
+    """Element-wise "is queries[i] in keys" for a sorted, non-empty `keys`."""
+    idx = np.searchsorted(keys, queries)
+    np.minimum(idx, len(keys) - 1, out=idx)
+    return keys[idx] == queries
+
+
+def _grow_squares(corners: np.ndarray, b: int) -> np.ndarray:
+    """Given the top-left corners of every a×a fully collected square, the
+    corners of every (a+b)×(a+b) one, for b <= a: the four a-squares at
+    offsets (0,0), (b,0), (0,b), (b,b) overlap to cover it exactly."""
+    if not len(corners):
+        return corners
+    s = _UBER_KEY_SHIFT
+    keep = (_sorted_contains(corners, corners + b * s)
+            & _sorted_contains(corners, corners + b)
+            & _sorted_contains(corners, corners + b * s + b))
+    return corners[keep]
+
+
+def find_ubersquadrat(tile_keys) -> Tuple[int, List[Tuple[int, int]]]:
+    """Squadrats "übersquadrat": the largest n×n square of collected tiles.
+
+    Returns (n, top-left corners of every n×n square), corners sorted by
+    (y, x). There are often several tied positions, e.g. an 18×20 block
+    holds three 18×18 squares. (0, []) when no tile is collected.
+
+    Binary lifting over sorted int64 tile keys rather than the textbook
+    maximal-square DP: at zoom 17 a rider has ~1M tiles spread over a
+    bounding box far too large for a dense bitmap on the Pi, and a
+    dict-based DP took ~3 s on a desktop. Corners of 2k-squares come from
+    corners of k-squares (doubling until none are left), then the exact n
+    is found by adding descending powers of two. Measured at ~0.7 s for
+    1M tiles on a desktop.
+    """
+    s = _UBER_KEY_SHIFT
+    pairs = []
+    for key in tile_keys:
+        if isinstance(key, str):
+            x, y = key.split(",")
+            pairs.append(int(x) * s + int(y))
+        else:
+            pairs.append(int(key[0]) * s + int(key[1]))
+    if not pairs:
+        return 0, []
+    corners = np.unique(np.asarray(pairs, dtype=np.int64))
+
+    n = 1
+    while True:
+        doubled = _grow_squares(corners, n)
+        if not len(doubled):
+            break
+        corners, n = doubled, n * 2
+    step = n // 2
+    while step >= 1:
+        grown = _grow_squares(corners, step)
+        if len(grown):
+            corners, n = grown, n + step
+        step //= 2
+
+    positions = sorted(((int(k // s), int(k % s)) for k in corners), key=lambda p: (p[1], p[0]))
+    return n, positions
+
+
+def _tile_runs(tiles) -> List[List[int]]:
+    """(x, y) tiles as run-length rows [[y, x_start, x_end], ...] (inclusive),
+    sorted by y then x — the same shape /roadless-tiles uses."""
+    runs: List[List[int]] = []
+    for x, y in sorted(tiles, key=lambda t: (t[1], t[0])):
+        if runs and runs[-1][0] == y and runs[-1][2] == x - 1:
+            runs[-1][2] = x
+        else:
+            runs.append([y, x, x])
+    return runs
+
+
+#: Most tied übersquadrat corners an achievements response lists; the
+#: count of all of them is reported separately.
+_MAX_UBERSQUADRAT_POSITIONS = 50
+
+
 @dataclass
 class TileCoverage:
     """Result of tile coverage computation.
@@ -217,9 +303,12 @@ class TileCoverage:
     # immediate, possibly-slightly-stale answer than block for the full
     # rebuild. False for every normal (fresh-or-freshly-built) response.
     stale: bool = False
-    # The full-history yard's tile keys (see find_yard), never clipped to
-    # `bounds`, so the yard the map shows doesn't depend on the viewport.
-    yard: List[str] = field(default_factory=list)
+    # Identifies the full-history tile set this response was cut from. The
+    # yard and übersquadrat live at /api/exploration/achievements (#637);
+    # the client refetches them only when this changes, instead of every
+    # coverage response carrying the whole yard (thousands of keys at
+    # zoom 17, on every map pan).
+    achievements_version: str = ""
 
     @property
     def visited_count(self) -> int:
@@ -248,7 +337,7 @@ class TileCoverage:
             "computed_at": self.computed_at,
             "zoom": self.zoom,
             "stale": self.stale,
-            "yard": self.yard,
+            "achievements_version": self.achievements_version,
         }
 
 
@@ -879,10 +968,15 @@ class CoverageTracker:
         # keyed by zoom. Avoids re-reading/re-parsing the on-disk index on every
         # request once a worker thread has built it once.
         self._tile_index_cache: Dict[int, dict] = {}
-        # zoom -> (tiles dict the yard was computed from, yard keys). The
-        # index is copy-on-write (see _build_or_update_tile_index), so an
-        # identity check on its tiles dict says whether the yard is current.
-        self._yard_cache: Dict[int, Tuple[dict, List[str]]] = {}
+        # zoom -> (tiles set the achievements were computed from, result).
+        # The index is copy-on-write (see _build_or_update_tile_index), so
+        # an identity check on its tiles set says whether they're current.
+        # The per-zoom locks keep the prewarm thread and a first request
+        # from both computing them (seconds at zoom 17 on the Pi).
+        self._achievements_cache: Dict[int, Tuple[frozenset, dict]] = {}
+        self._achievements_locks: Dict[int, threading.Lock] = {
+            TILE_ZOOM: threading.Lock(), SQUADRATINHO_ZOOM: threading.Lock(),
+        }
         # Per-zoom locks (#558) rather than one lock shared across every
         # zoom — a cold rebuild at one zoom (e.g. squadratinho, zoom 17)
         # would otherwise serialize reads/writes at an already-warm zoom
@@ -1207,21 +1301,57 @@ class CoverageTracker:
         )
         return self._build_or_update_tile_index(zoom), False
 
-    def _yard_for_index(self, zoom: int, index: dict) -> List[str]:
-        """The full-history yard for `index`, recomputed only when the
-        index's tiles dict has been replaced since the last call."""
+    @staticmethod
+    def _achievements_version(index: dict) -> str:
+        """Short id of the index's tile set. A frozenset of int tuples
+        hashes the same in every process and caches its hash, so this is
+        O(tiles) once per index, then free."""
+        return format(hash(index["tiles"]) & 0xFFFFFFFFFFFF, "x")
+
+    def get_achievements(self, zoom: Optional[int] = None) -> dict:
+        """Yard and übersquadrat over the full ride history at `zoom` (#637).
+
+        Computed once per tile-index version (the prewarm thread does it
+        after each build) and then served from memory. Squadrats has no
+        water exception, so neither is clipped to rideable tiles.
+        """
+        zoom = zoom or self.zoom
+        index, stale = self._get_tile_index_or_stale(zoom)
         tiles = index["tiles"]
-        cached = self._yard_cache.get(zoom)
-        if cached is not None and cached[0] is tiles:
-            return cached[1]
-        start = time.monotonic()
-        yard = find_yard(tiles)
-        self._yard_cache[zoom] = (tiles, yard)
+        with self._achievements_locks.setdefault(zoom, threading.Lock()):
+            cached = self._achievements_cache.get(zoom)
+            if cached is not None and cached[0] is tiles:
+                return {**cached[1], "stale": stale}
+
+            start = time.monotonic()
+            yard = [tuple(map(int, k.split(","))) for k in find_yard(tiles)]
+            yard_s = time.monotonic() - start
+            n, positions = find_ubersquadrat(tiles)
+            result = {
+                "zoom": zoom,
+                "achievements_version": self._achievements_version(index),
+                "tile_count": len(tiles),
+                "yard": {
+                    "size": len(yard),
+                    # [min_x, min_y, max_x, max_y], inclusive tile coords.
+                    "bbox": ([min(x for x, _ in yard), min(y for _, y in yard),
+                              max(x for x, _ in yard), max(y for _, y in yard)]
+                             if yard else None),
+                    "runs": _tile_runs(yard),
+                },
+                "ubersquadrat": {
+                    "n": n,
+                    # Top-left corners [x, y] of tied n×n squares, (y, x) order.
+                    "positions": [list(p) for p in positions[:_MAX_UBERSQUADRAT_POSITIONS]],
+                    "position_count": len(positions),
+                },
+            }
+            self._achievements_cache[zoom] = (tiles, result)
         logger.info(
-            "Yard (zoom=%d) computed in %.3fs: %d tiles from %d indexed",
-            zoom, time.monotonic() - start, len(yard), len(tiles),
+            "Achievements (zoom=%d) computed in %.2fs (yard %.2fs): yard=%d, übersquadrat=%dx%d (%d positions), %d tiles",
+            zoom, time.monotonic() - start, yard_s, len(yard), n, n, len(positions), len(tiles),
         )
-        return yard
+        return {**result, "stale": stale}
 
     def get_tile_coverage(
         self,
@@ -1279,7 +1409,7 @@ class CoverageTracker:
             computed_at=datetime.now(timezone.utc).isoformat(),
             zoom=zoom,
             stale=stale,
-            yard=self._yard_for_index(zoom, index),
+            achievements_version=self._achievements_version(index),
         )
 
     def get_tile_coverage_all(self, zoom: Optional[int] = None) -> TileCoverage:
@@ -1312,7 +1442,7 @@ class CoverageTracker:
             bounds=bounds,
             computed_at=datetime.now(timezone.utc).isoformat(),
             zoom=zoom,
-            yard=self._yard_for_index(zoom, index),
+            achievements_version=self._achievements_version(index),
         )
 
     # ------------------------------------------------------------------
@@ -1816,7 +1946,7 @@ class CoverageTracker:
         for zoom in set(self._tile_index_cache) | set(self._tile_index_locks):
             with self._get_zoom_lock(zoom):
                 self._tile_index_cache.pop(zoom, None)
-                self._yard_cache.pop(zoom, None)
+                self._achievements_cache.pop(zoom, None)
 
     def hard_invalidate_caches(self) -> None:
         """Fully wipe all coverage caches, including the on-disk tile index.
@@ -1844,7 +1974,7 @@ class CoverageTracker:
         for zoom in zooms:
             with self._get_zoom_lock(zoom):
                 self._tile_index_cache.pop(zoom, None)
-                self._yard_cache.pop(zoom, None)
+                self._achievements_cache.pop(zoom, None)
                 try:
                     self._tile_index_path(zoom).unlink()
                 except OSError:

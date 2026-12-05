@@ -1,0 +1,82 @@
+// Explore yard / übersquadrat client module (#637).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const A = require(path.join(__dirname, '..', '..', 'static', 'js', 'explore-achievements.js'));
+
+test('runsToKeys expands run-length rows', () => {
+    assert.deepEqual([...A.runsToKeys([[5, 1, 3], [6, 2, 2]])].sort(),
+        ['1,5', '2,5', '2,6', '3,5']);
+    assert.equal(A.runsToKeys(null).size, 0);
+    assert.equal(A.runsToKeys([]).size, 0);
+});
+
+test('squareLatLngBounds spans n tiles from the top-left tile', () => {
+    // At zoom 1 the world is 2x2 tiles; the 1x1 square at (1, 0) is the NE quarter.
+    const [[south, west], [north, east]] = A.squareLatLngBounds(1, 0, 1, 1);
+    assert.equal(west, 0);
+    assert.equal(east, 180);
+    assert.ok(Math.abs(south) < 1e-9);
+    assert.ok(north > 85 && north < 85.06);
+    // The 2x2 square at (0, 0) is the whole world.
+    const whole = A.squareLatLngBounds(0, 0, 2, 1);
+    assert.equal(whole[0][1], -180);
+    assert.equal(whole[1][1], 180);
+});
+
+test('formatStats names each zoom and counts tied positions', () => {
+    assert.equal(A.formatStats({
+        zoom: 14, yard: { size: 412 }, ubersquadrat: { n: 18, position_count: 3 },
+    }), 'Yard 412 · Übersquadrat 18×18 (+2 other positions)');
+    assert.equal(A.formatStats({
+        zoom: 17, yard: { size: 2031 }, ubersquadrat: { n: 41, position_count: 1 },
+    }), `Yardinho ${(2031).toLocaleString()} · Übersquadratinho 41×41`);
+    assert.equal(A.formatStats({
+        zoom: 14, yard: { size: 0 }, ubersquadrat: { n: 5, position_count: 2 },
+    }), 'Yard 0 · Übersquadrat 5×5 (+1 other position)');
+    assert.equal(A.formatStats(null), '');
+});
+
+test('sync fetches once per version and exposes yard + square', async () => {
+    let calls = 0;
+    const api = {
+        getAchievements: async (zoom) => {
+            calls++;
+            return {
+                status: 'success', zoom, achievements_version: 'v1',
+                yard: { size: 2, runs: [[10, 4, 5]] },
+                ubersquadrat: { n: 3, positions: [[100, 200]], position_count: 1 },
+            };
+        },
+    };
+    const coverage = { zoom: 14, achievements_version: 'v1' };
+    assert.equal(await A.sync([coverage], api), true);
+    assert.equal(await A.sync([coverage], api), false); // same version: no refetch
+    assert.equal(calls, 1);
+    // A cached corridor box naming an older version: fetched once, and the
+    // newer answer doesn't make that old version refetch again.
+    assert.equal(await A.sync([{ zoom: 14, achievements_version: 'v0' }], api), true);
+    assert.equal(await A.sync([{ zoom: 14, achievements_version: 'v0' }], api), false);
+    assert.equal(await A.sync([coverage], api), false);
+    assert.equal(calls, 2);
+    assert.deepEqual([...A.yardKeys(14)].sort(), ['4,10', '5,10']);
+    assert.deepEqual(A.ubersquadratBounds(14), A.squareLatLngBounds(100, 200, 3, 14));
+
+    A.setShow('yard', false);
+    A.setShow('uber', false);
+    assert.equal(A.yardKeys(14).size, 0);
+    assert.equal(A.ubersquadratBounds(14), null);
+    assert.match(A.signature([14]), /^14:v1\|00$/);
+    A.setShow('yard', true);
+    A.setShow('uber', true);
+});
+
+test('sync keeps the last good data when a fetch fails', async () => {
+    const api = { getAchievements: async () => { throw new Error('offline'); } };
+    assert.equal(await A.sync([{ zoom: 17, achievements_version: 'x' }], api), false);
+    assert.equal(A.yardKeys(17).size, 0);
+    assert.equal(A.ubersquadratBounds(17), null);
+    // Coverage without a version (an older server) is ignored.
+    assert.equal(await A.sync([{ zoom: 14 }], api), false);
+});

@@ -195,8 +195,12 @@ class ExplorationService:
             try:
                 start = time.monotonic()
                 self._tracker._build_or_update_tile_index(zoom)
+                # Yard + übersquadrat (#637) too, so the first Explore
+                # visit doesn't pay for them on a request thread.
+                self._tracker.get_achievements(zoom)
                 logger.info(
-                    "Pre-warmed tile index (zoom=%d) in %.2fs", zoom, time.monotonic() - start
+                    "Pre-warmed tile index + achievements (zoom=%d) in %.2fs",
+                    zoom, time.monotonic() - start,
                 )
             except Exception as exc:
                 logger.error("Tile index pre-warm failed for zoom=%d: %s", zoom, exc, exc_info=True)
@@ -219,6 +223,14 @@ class ExplorationService:
             return {"status": "success", **result.to_dict()}
         except Exception as exc:
             logger.error("Full tile coverage failed: %s", exc, exc_info=True)
+            return {"status": "error", "message": str(exc)}
+
+    def get_achievements(self, zoom: Optional[int] = None) -> Dict[str, Any]:
+        """Yard and übersquadrat over the full ride history (#637)."""
+        try:
+            return {"status": "success", **self._tracker.get_achievements(zoom=zoom)}
+        except Exception as exc:
+            logger.error("Achievements failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
     def get_roadless_tiles(
