@@ -12,7 +12,7 @@ function loadWorker() {
     const posted = [];
     const ctx = { self: { postMessage: (m) => posted.push(m) }, Math, Map, Set, Object, Array, Number, Error };
     vm.createContext(ctx);
-    vm.runInContext(src + '\n;this.__w = { constructInsertionTour, optimize, minTilesPerKm, MAX_TOUR_STOPS, ROAD_DETOUR_FACTOR };', ctx);
+    vm.runInContext(src + '\n;this.__w = { constructInsertionTour, optimize, minTilesPerKm, formatWindSpeed, MAX_TOUR_STOPS, ROAD_DETOUR_FACTOR };', ctx);
     return { ...ctx.__w, posted };
 }
 
@@ -174,4 +174,12 @@ test('optimize: posts routes whose waypoints carry tile counts', () => {
         assert.ok(m.route.waypoints.length >= 1);
         for (const wp of m.route.waypoints) assert.equal(typeof wp.tiles, 'number');
     }
+});
+
+test('wind label follows the unit system explore.js passes in (#672)', () => {
+    const w = loadWorker();
+    assert.equal(w.formatWindSpeed(20, 'metric'), '20 km/h');
+    assert.equal(w.formatWindSpeed(20, 'imperial'), '12 mph');
+    // Missing/unknown falls back to the app-wide imperial default.
+    assert.equal(w.formatWindSpeed(20, undefined), '12 mph');
 });

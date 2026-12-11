@@ -252,8 +252,14 @@ window.setFairWeatherTheme = function(theme) {
  * @returns {string} 'metric' or 'imperial'
  */
 window.getUnitSystem = function() {
-    const settings = JSON.parse(localStorage.getItem('rideOptimizerSettings') || '{}');
-    return settings.unitSystem || 'imperial'; // Default to imperial
+    // Corrupt JSON, or a privacy mode where localStorage itself throws, must
+    // not take every formatter down with it (#672) — fall back to imperial.
+    try {
+        const settings = JSON.parse(localStorage.getItem('rideOptimizerSettings') || '{}');
+        return (settings && settings.unitSystem === 'metric') ? 'metric' : 'imperial';
+    } catch (_) {
+        return 'imperial';
+    }
 };
 
 /**
@@ -281,6 +287,63 @@ window.milesToKm = function(miles) {
  */
 window.metersToFeet = function(meters) {
     return meters * 3.28084;
+};
+
+/**
+ * Convert Fahrenheit to Celsius. Most weather/stats endpoints send imperial
+ * values (temp_f, wind_mph, distance_mi, elevation_ft); these let callers
+ * hand them to the metric-input formatters below (#672).
+ */
+window.fahrenheitToCelsius = function(f) {
+    return (f - 32) * 5 / 9;
+};
+
+/** Convert mph to km/h. */
+window.mphToKmh = function(mph) {
+    return mph / 0.621371;
+};
+
+/** Convert feet to meters. */
+window.feetToMeters = function(feet) {
+    return feet / 3.28084;
+};
+
+/**
+ * A temperature given in °F as a bare number in the user's unit (no symbol),
+ * for compact cells like "58°".
+ */
+window.convertTempF = function(tempF) {
+    return getUnitSystem() === 'imperial' ? tempF : fahrenheitToCelsius(tempF);
+};
+
+/** A speed given in mph as a bare number in the user's unit. */
+window.convertSpeedMph = function(mph) {
+    return getUnitSystem() === 'imperial' ? mph : mphToKmh(mph);
+};
+
+/** A distance given in miles as a bare number in the user's unit. */
+window.convertDistanceMiles = function(miles) {
+    return getUnitSystem() === 'imperial' ? miles : milesToKm(miles);
+};
+
+/** An elevation given in feet as a bare number in the user's unit. */
+window.convertElevationFt = function(feet) {
+    return getUnitSystem() === 'imperial' ? feet : feetToMeters(feet);
+};
+
+/** Speed unit label: 'mph' or 'km/h'. */
+window.getSpeedUnit = function() {
+    return getUnitSystem() === 'imperial' ? 'mph' : 'km/h';
+};
+
+/** Elevation unit label: 'ft' or 'm'. */
+window.getElevationUnit = function() {
+    return getUnitSystem() === 'imperial' ? 'ft' : 'm';
+};
+
+/** Temperature unit label: '°F' or '°C'. */
+window.getTemperatureUnit = function() {
+    return getUnitSystem() === 'imperial' ? '°F' : '°C';
 };
 
 /**
@@ -360,8 +423,17 @@ window.getDistanceUnit = function() {
 window.getWeatherSeverity = function(weather) {
     if (!weather) return { level: 'unknown', icon: '❓', color: 'secondary', label: 'Unknown' };
 
-    const temp = weather.temperature || 70;
-    const windSpeed = weather.wind_speed || 0;
+    // Thresholds below are in °F and mph, so normalise the input to those
+    // canonical units first (#672). Explicit metric fields win when present;
+    // the bare `temperature`/`wind_speed` the dashboard and commute APIs send
+    // are already °F/mph. `??`, not `||`: 0 °F is a real (miserable) reading.
+    const num = (v) => (v == null || v === '' || isNaN(Number(v)) ? null : Number(v));
+    const tempC = num(weather.temperature_c ?? weather.temp_c);
+    const tempF = num(weather.temperature_f ?? weather.temp_f ?? weather.temperature);
+    const temp = tempC != null ? (tempC * 9 / 5) + 32 : (tempF ?? 70);
+    const windKph = num(weather.wind_speed_kph);
+    const windMph = num(weather.wind_speed_mph ?? weather.wind_mph ?? weather.wind_speed);
+    const windSpeed = windKph != null ? windKph * 0.621371 : (windMph ?? 0);
     const condition = (weather.conditions || '').toLowerCase();
     const precipProb = weather.precipitation_probability || weather.precipitation || 0;
 
@@ -498,12 +570,29 @@ window.formatAbsoluteTime = function(timestamp) {
  * Call this periodically to keep relative times fresh
  */
 window.updateAllTimestamps = function() {
+    // Only the relative-time text is rewritten (#675): a `.timestamp-relative`
+    // child if the element has one, otherwise the element's text after its
+    // icon, rebuilt from the `data-prefix` attribute (e.g. "Synced"). Reading
+    // the prefix back out of textContent dropped the icon and turned
+    // "Synced 5 minutes ago" into " 6 minutes ago".
     const timestamps = document.querySelectorAll('.timestamp-display[data-timestamp]');
     timestamps.forEach(element => {
         const timestamp = element.getAttribute('data-timestamp');
-        const prefix = element.textContent.split(' ')[0]; // Extract prefix (e.g., "Updated")
-        element.textContent = `${prefix} ${formatRelativeTime(timestamp)}`;
+        const relative = formatRelativeTime(timestamp);
         element.setAttribute('title', formatAbsoluteTime(timestamp));
+        const target = element.querySelector('.timestamp-relative');
+        if (target) {
+            target.textContent = relative;
+            return;
+        }
+        const prefix = element.getAttribute('data-prefix') || '';
+        const icon = element.querySelector('i');
+        element.textContent = '';
+        if (icon) {
+            element.appendChild(icon);
+            element.appendChild(document.createTextNode(' '));
+        }
+        element.appendChild(document.createTextNode(prefix ? `${prefix} ${relative}` : relative));
     });
 };
 

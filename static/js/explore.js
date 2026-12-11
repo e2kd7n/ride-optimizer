@@ -2191,6 +2191,7 @@ async function generateRouteRun(runId, mode, btn, statusEl, spinnerEl) {
         areaBounds: selectedArea,
         windDirectionDeg: wind ? wind.windDirectionDeg : null,
         windSpeedKph: wind ? wind.windSpeedKph : null,
+        unitSystem: window.getUnitSystem(),
         ptpEfficientKm: _ptpEfficientKm,
         ptpWild,
         isPtpCorridor: routeType === 'point_to_point' && _coverageIsCorridor,
@@ -2335,6 +2336,7 @@ async function generateWorkoutComboRun(runId, statusEl, finish) {
         corridorConstraint: { coordinates: coords, maxDetourKm: 1.5 },
         windDirectionDeg: wind ? wind.windDirectionDeg : null,
         windSpeedKph: wind ? wind.windSpeedKph : null,
+        unitSystem: window.getUnitSystem(),
     });
 }
 

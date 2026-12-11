@@ -86,6 +86,22 @@ function bindClassButtons() {
     });
 }
 
+// The stats endpoints send imperial values (`_mi`, `_ft`, `_mph` fields);
+// every displayed figure goes through these so it follows the rider's
+// metric/imperial setting (#672). Null passes through as null for fmt()'s "—".
+const toDist = (mi) => (mi == null ? null : window.convertDistanceMiles(mi));
+const toElev = (ft) => (ft == null ? null : window.convertElevationFt(ft));
+const toSpeed = (mph) => (mph == null ? null : window.convertSpeedMph(mph));
+const distUnit = () => window.getDistanceUnit();
+const elevUnit = () => window.getElevationUnit();
+const speedUnit = () => window.getSpeedUnit();
+
+/** Local-time YYYY-MM-DD (toISOString() is UTC, so evenings showed tomorrow). */
+function localIsoDate(d = new Date()) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 // "Rides" only when the page is counting rides.
 function unitNoun(n) {
     const ride = currentClass === 'cycling';
@@ -113,8 +129,8 @@ async function loadStats() {
         renderTypeBreakdown(statsData.by_type);
         populateTypeFilter(statsData.by_type);
         renderMonthlyChart(statsData.by_month);
-        renderDistributionChart(statsData.speed_distribution, 'speed-chart', 'speed-chart-label', 'mph');
-        renderDistributionChart(statsData.elevation_distribution, 'elevation-chart', 'elevation-chart-label', 'ft');
+        renderDistributionChart(statsData.speed_distribution, 'speed-chart', 'speed-chart-label', toSpeed, speedUnit());
+        renderDistributionChart(statsData.elevation_distribution, 'elevation-chart', 'elevation-chart-label', toElev, elevUnit());
     } catch (e) {
         if (isCurrent()) showToast(`Failed to load stats: ${e.message}`, 'error');
     } finally {
@@ -128,15 +144,16 @@ function renderHeadlineStats(s) {
     // Backend returns distance in miles (`_mi` fields). Label is dynamic per unit
     // preference (#375b) — the value must convert too, or a metric user sees a
     // "Kilometers" label on a number that's still in miles.
-    const distUnit = typeof window.getDistanceUnit === 'function' ? window.getDistanceUnit() : 'mi';
-    const toDisplayDistance = (mi) => (mi == null ? null : (distUnit === 'km' ? window.milesToKm(mi) : mi));
-    setText('stat-distance', fmt(toDisplayDistance(s.total_distance_mi)));
-    setText('stat-distance-label', distUnit === 'km' ? 'Kilometers' : 'Miles');
+    const metric = distUnit() === 'km';
+    setText('stat-distance', fmt(toDist(s.total_distance_mi)));
+    setText('stat-distance-label', metric ? 'Kilometers' : 'Miles');
     setText('stat-time', fmt(s.total_time_h));
-    setText('stat-elevation', fmtInt(s.total_elevation_ft));
-    setText('stat-avg-distance', s.total_rides ? `avg ${fmt(toDisplayDistance(s.avg_distance_mi))} ${distUnit} / ${unitNoun(1)}` : '');
-    setText('stat-avg-speed', s.avg_speed_mph ? `avg ${fmt(s.avg_speed_mph)} mph` : '');
-    setText('stat-avg-elevation', s.avg_elevation_ft ? `avg ${fmtInt(s.avg_elevation_ft)} ft / ${unitNoun(1)}` : '');
+    setText('stat-elevation', fmtInt(toElev(s.total_elevation_ft)));
+    setText('stat-elevation-label', metric ? 'Meters Climbed' : 'Feet Climbed');
+    setText('stat-avg-distance', s.total_rides ? `avg ${fmt(toDist(s.avg_distance_mi))} ${distUnit()} / ${unitNoun(1)}` : '');
+    setText('stat-avg-speed', s.avg_speed_mph ? `avg ${fmt(toSpeed(s.avg_speed_mph))} ${speedUnit()}` : '');
+    setText('stat-avg-elevation', s.avg_elevation_ft ? `avg ${fmtInt(toElev(s.avg_elevation_ft))} ${elevUnit()} / ${unitNoun(1)}` : '');
+    setText('activity-col-distance', metric ? 'Km' : 'Miles');
 
     // Secondary stats (Avg HR / Kilojoules / Kudos): hide whichever are null/zero, and
     // reflow the remaining columns evenly rather than leaving a blank gap (#369a).
@@ -182,17 +199,17 @@ function renderRecords(r) {
     }
 
     if (r.longest_ride) {
-        setText('rec-longest', `${fmt(r.longest_ride.distance_mi)} mi`);
+        setText('rec-longest', `${fmt(toDist(r.longest_ride.distance_mi))} ${distUnit()}`);
         setRecordName('rec-longest-name', r.longest_ride);
         setText('rec-longest-date', r.longest_ride.date);
     }
     if (r.most_elevation) {
-        setText('rec-elev', `${fmtInt(r.most_elevation.elevation_ft)} ft`);
+        setText('rec-elev', `${fmtInt(toElev(r.most_elevation.elevation_ft))} ${elevUnit()}`);
         setRecordName('rec-elev-name', r.most_elevation);
         setText('rec-elev-date', r.most_elevation.date);
     }
     if (r.fastest_speed) {
-        setText('rec-speed', `${fmt(r.fastest_speed.speed_mph)} mph`);
+        setText('rec-speed', `${fmt(toSpeed(r.fastest_speed.speed_mph))} ${speedUnit()}`);
         setRecordName('rec-speed-name', r.fastest_speed);
         setText('rec-speed-date', r.fastest_speed.date);
     }
@@ -234,8 +251,8 @@ function renderTypeBreakdown(byType) {
             </div>
             <div class="d-flex gap-3 text-end">
                 <span class="metric-pill"><strong>${fmt(t.total_rides)}</strong> ${t.total_rides === 1 ? 'activity' : 'activities'}</span>
-                <span class="metric-pill"><strong>${fmt(t.total_distance_mi)}</strong> mi</span>
-                <span class="metric-pill"><strong>${fmtInt(t.total_elevation_ft)}</strong> ft</span>
+                <span class="metric-pill"><strong>${fmt(toDist(t.total_distance_mi))}</strong> ${distUnit()}</span>
+                <span class="metric-pill"><strong>${fmtInt(toElev(t.total_elevation_ft))}</strong> ${elevUnit()}</span>
             </div>
         </div>`;
     }).join('');
@@ -251,7 +268,7 @@ function renderMonthlyChart(byMonth) {
     el.innerHTML = byMonth.map(m => {
         const h = Math.max(Math.round((m.total_distance_mi / maxDist) * 100), 2);
         const label = m.month;
-        return `<div class="bar" data-height="${h}" title="${label}: ${fmt(m.total_distance_mi)} mi, ${fmt(m.total_rides)} rides" aria-label="${label}"></div>`;
+        return `<div class="bar" data-height="${h}" title="${label}: ${fmt(toDist(m.total_distance_mi))} ${distUnit()}, ${fmt(m.total_rides)} rides" aria-label="${label}"></div>`;
     }).join('');
     el.querySelectorAll('.bar[data-height]').forEach(bar => { bar.style.height = `${bar.dataset.height}%`; });
 
@@ -261,20 +278,26 @@ function renderMonthlyChart(byMonth) {
     labelEl.textContent = first === last ? first : `${first} – ${last}`;
 }
 
-function renderDistributionChart(data, chartId, labelId, unit) {
+// `convert` maps the backend's imperial bin edges (b.min/b.max) into the
+// rider's unit; bins without numeric edges fall back to the server's label.
+function renderDistributionChart(data, chartId, labelId, convert, unit) {
     const el = document.getElementById(chartId);
     const labelEl = document.getElementById(labelId);
     if (!data || !data.length) { el.innerHTML = '<div class="text-muted small">No data</div>'; return; }
 
+    const binLabel = (b) => (typeof b.min === 'number' && typeof b.max === 'number')
+        ? `${Math.round(convert(b.min))}-${Math.round(convert(b.max))}`
+        : b.label;
     const maxCount = Math.max(...data.map(b => b.count), 1);
     el.innerHTML = data.map(b => {
         const h = Math.max(Math.round((b.count / maxCount) * 100), 2);
-        return `<div class="bar" data-height="${h}" title="${b.label} ${unit}: ${b.count} rides" aria-label="${b.label} ${unit}"></div>`;
+        const label = binLabel(b);
+        return `<div class="bar" data-height="${h}" title="${label} ${unit}: ${b.count} rides" aria-label="${label} ${unit}"></div>`;
     }).join('');
     el.querySelectorAll('.bar[data-height]').forEach(bar => { bar.style.height = `${bar.dataset.height}%`; });
 
-    const first = data[0].label;
-    const last = data[data.length - 1].label;
+    const first = binLabel(data[0]);
+    const last = binLabel(data[data.length - 1]);
     labelEl.textContent = `${first} – ${last} ${unit}`;
 }
 
@@ -336,8 +359,8 @@ function renderGearCards(data) {
                 <div class="gear-meta">${escapeHtml(g.brand_name || '')} ${escapeHtml(g.model_name || '')} ${escapeHtml(lastUsed)}</div>
                 <div class="gear-stats">
                     <div class="gear-stat"><span class="gear-stat-value">${fmt(g.total_rides)}</span><span class="gear-stat-label">rides</span></div>
-                    <div class="gear-stat"><span class="gear-stat-value">${fmt(g.total_distance_mi)}</span><span class="gear-stat-label">mi</span></div>
-                    <div class="gear-stat"><span class="gear-stat-value">${fmtInt(g.total_elevation_ft)}</span><span class="gear-stat-label">ft</span></div>
+                    <div class="gear-stat"><span class="gear-stat-value">${fmt(toDist(g.total_distance_mi))}</span><span class="gear-stat-label">${distUnit()}</span></div>
+                    <div class="gear-stat"><span class="gear-stat-value">${fmtInt(toElev(g.total_elevation_ft))}</span><span class="gear-stat-label">${elevUnit()}</span></div>
                     <div class="gear-stat"><span class="gear-stat-value">${fmt(g.total_time_h)}</span><span class="gear-stat-label">hrs</span></div>
                 </div>
             </div>
@@ -351,7 +374,7 @@ function renderGearCards(data) {
             <div class="gear-name text-muted">⚙️ No Gear Assigned</div>
             <div class="gear-stats">
                 <div class="gear-stat"><span class="gear-stat-value">${fmt(u.total_rides)}</span><span class="gear-stat-label">rides</span></div>
-                <div class="gear-stat"><span class="gear-stat-value">${fmt(u.total_distance_mi)}</span><span class="gear-stat-label">mi</span></div>
+                <div class="gear-stat"><span class="gear-stat-value">${fmt(toDist(u.total_distance_mi))}</span><span class="gear-stat-label">${distUnit()}</span></div>
             </div>
         </div>
     </div>` : '';
@@ -457,10 +480,10 @@ async function loadActivities() {
                     <div class="activity-name" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</div>
                     <div class="fs-10 text-color-muted">${a.date} ${typeBadge} ${gearLabel ? '· ' + gearLabel : ''}</div>
                 </td>
-                <td class="text-end">${fmt(a.distance_mi)}</td>
+                <td class="text-end">${fmt(toDist(a.distance_mi))}</td>
                 <td class="text-end">${fmtTime(a.time_h)}</td>
-                <td class="text-end">${fmtInt(a.elevation_ft)}</td>
-                <td class="text-end">${fmt(a.speed_mph)}</td>
+                <td class="text-end" title="${elevUnit()}">${fmtInt(toElev(a.elevation_ft))}</td>
+                <td class="text-end" title="${speedUnit()}">${fmt(toSpeed(a.speed_mph))}</td>
                 <td class="text-end pe-2">${hrCell}</td>
             </tr>`;
         }).join('');
@@ -544,7 +567,7 @@ function renderCalendar(data) {
     const { days, month_summary: s } = data;
 
     const firstDow = new Date(data.year, data.month - 1, 1).getDay(); // 0=Sun
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = localIsoDate();
     const maxCount = Math.max(...days.map(d => d.count), 1);
 
     let html = DOW_NAMES.map(d => `<div class="cal-dow">${d}</div>`).join('');
@@ -561,7 +584,7 @@ function renderCalendar(data) {
             cls.push('cal-has-activity');
             const opacity = 0.35 + 0.65 * (d.count / maxCount);
             opacityAttr = `data-opacity="${opacity.toFixed(2)}"`;
-            title = `${d.date}: ${d.count} ${unitNoun(d.count)}, ${fmt(d.distance_mi)} mi`;
+            title = `${d.date}: ${d.count} ${unitNoun(d.count)}, ${fmt(toDist(d.distance_mi))} ${distUnit()}`;
         }
         return `<div class="${cls.join(' ')}" ${opacityAttr} title="${escapeHtml(title)}">
             <span>${dayNum}</span>${d.count > 0 ? `<span class="cal-day-count">${d.count}</span>` : ''}
@@ -572,7 +595,7 @@ function renderCalendar(data) {
     grid.querySelectorAll('.cal-day[data-opacity]').forEach(day => { day.style.opacity = day.dataset.opacity; });
 
     if (s.total_rides > 0) {
-        summaryEl.textContent = `${s.total_rides} ${unitNoun(s.total_rides)} · ${fmt(s.total_distance_mi)} mi · ${fmtInt(s.total_elevation_ft)} ft this month`;
+        summaryEl.textContent = `${s.total_rides} ${unitNoun(s.total_rides)} · ${fmt(toDist(s.total_distance_mi))} ${distUnit()} · ${fmtInt(toElev(s.total_elevation_ft))} ${elevUnit()} this month`;
     } else {
         summaryEl.textContent = 'No activities cached for this month — use "Backfill this month" if you expect rides here.';
     }
