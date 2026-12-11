@@ -530,7 +530,7 @@ def exploration_new_tiles():
 
 
 @bp.route('/exploration/achievement-delta', methods=['POST'])
-@limiter.limit(_rate_limit("exploration.rate_limit_verify", "30 per minute"))
+@limiter.limit(_rate_limit("exploration.rate_limit_verify"))
 def exploration_achievement_delta():
     """How a plotted route's claimed tiles would change the rider's yard and
     übersquadrat (#640). Body: {tiles: [{x, y, zoom}]}, the tiles
