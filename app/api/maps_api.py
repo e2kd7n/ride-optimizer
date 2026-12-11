@@ -71,7 +71,7 @@ def get_map_data(page_type: str):
     
     Page types:
     - dashboard: Overview map with all route groups
-    - commute: Commute routes with current recommendation
+    - commute: The next to-work/to-home recommendations with Home/Work pins
     - planner: Route planning interface
     - route-detail: Single route detail view
     
@@ -93,7 +93,10 @@ def get_map_data(page_type: str):
         if page_type == 'dashboard':
             return jsonify(get_dashboard_map_data())
         elif page_type == 'commute':
-            return jsonify(get_commute_map_data())
+            data = get_commute_map_data()
+            if isinstance(data, tuple):
+                return jsonify(data[0]), data[1]
+            return jsonify(data)
         elif page_type == 'planner':
             return jsonify(get_planner_map_data())
         elif page_type == 'route-detail':
@@ -188,95 +191,54 @@ def get_dashboard_map_data() -> Dict:
     }
 
 
-def get_commute_map_data() -> Dict:
-    """
-    Generate map data for commute page.
-    Shows commute routes with recommended route highlighted.
-    """
-    route_groups_data = load_route_groups()
-    groups = route_groups_data.get('groups', [])
-    
-    # Filter for commute routes (routes with "commute" in name or type)
-    commute_groups = [
-        g for g in groups 
-        if 'commute' in g.get('name', '').lower() or 
-           g.get('route_type') == 'commute'
-    ]
-    
-    if not commute_groups:
-        # Fallback to first few groups
-        commute_groups = groups[:5]
-    
-    if not commute_groups:
-        return {
-            'status': 'success',
-            'center': get_default_center(),
-            'zoom': 12,
-            'routes': [],
-            'markers': [],
-            'layers': []
-        }
-    
-    # Calculate center
-    all_coords = []
-    for group in commute_groups:
-        rep_route = group.get('representative_route', {})
-        coords = rep_route.get('coordinates', [])
-        if coords:
-            all_coords.extend(coords)
-    
-    if all_coords:
-        center_lat = sum(c[0] for c in all_coords) / len(all_coords)
-        center_lng = sum(c[1] for c in all_coords) / len(all_coords)
-        center = [center_lat, center_lng]
-    else:
-        center = get_default_center()
-    
-    # Create layers for commute routes
-    layers = []
-    for i, group in enumerate(commute_groups[:5]):  # Limit to 5
-        rep_route = group.get('representative_route', {})
-        coords = rep_route.get('coordinates', [])
-        
-        if not coords:
-            continue
-        
-        # Sample coordinates
-        sampled_coords = coords[::5] if len(coords) > 100 else coords
-        
-        # Highlight first route (recommended)
-        is_recommended = i == 0
+def _commute_locations():
+    """Home and work as Locations: the analysed ones, else the configured ones."""
+    from src.config_manager import ConfigManager
+    from src.location_finder import Location
 
-        safe_name = _safe_name(group, f'Commute Route {i+1}')
-        layer = {
-            'name': group.get('name', f'Commute Route {i+1}'),
-            'show': True,  # Show all commute routes
-            'routes': [{
-                'coordinates': sampled_coords,
-                'color': get_route_color(i),
-                'weight': 5 if is_recommended else 3,
-                'opacity': 0.9 if is_recommended else 0.6,
-                'popup_html': f"""
-                    <strong>{safe_name}</strong><br>
-                    {'<span class="badge bg-success">Recommended</span><br>' if is_recommended else ''}
-                    Distance: {rep_route.get('distance', 0) / 1000:.1f} km<br>
-                    Elevation: {rep_route.get('elevation_gain', 0):.0f} m<br>
-                    Uses: {group.get('frequency', 0)}
-                """,
-                'tooltip': safe_name
-            }],
-            'markers': []
-        }
-        layers.append(layer)
-    
-    return {
-        'status': 'success',
-        'center': center,
-        'zoom': 13,
-        'routes': [],
-        'markers': [],
-        'layers': layers
-    }
+    home, work = current_app.container.repository.get_locations()
+    if home is not None and work is not None:
+        return home, work
+    config = ConfigManager.get_instance()
+    try:
+        coords = [config.get(f'location.{place}.{axis}')
+                  for place in ('home', 'work') for axis in ('latitude', 'longitude')]
+        if None in coords:
+            return None, None
+        home_lat, home_lon, work_lat, work_lon = (float(c) for c in coords)
+    except (TypeError, ValueError):
+        return None, None
+    return (Location(lat=home_lat, lon=home_lon, name="Home", activity_count=0),
+            Location(lat=work_lat, lon=work_lon, name="Work", activity_count=0))
+
+
+def get_commute_map_data():
+    """
+    Generate map data for the dashboard's commute map (static/js/commute.js).
+
+    Shows the next to-work and to-home recommendations (the same routes as
+    the commute cards) plus Home/Work pins; replaces the server-rendered
+    Folium iframe that /api/commute/map used to return (#678).
+    """
+    container = current_app.container
+    container.initialise()
+    commute_service = container.commute_service
+    if commute_service is None:
+        return {'status': 'error', 'message': 'Commute is currently unavailable'}, 503
+
+    routes = []
+    for direction in ('to_work', 'to_home'):
+        rec = commute_service.get_next_commute(direction=direction)
+        if rec.get('status') == 'success':
+            routes.append(dict(rec, direction=direction))
+    if not routes:
+        return {'status': 'error', 'message': 'No commute routes available'}, 404
+
+    home, work = _commute_locations()
+    if home is None or work is None:
+        return {'status': 'error', 'message': 'Home and work locations are not set'}, 404
+
+    return commute_service.get_commute_map_data(routes, home, work)
 
 
 def get_planner_map_data() -> Dict:

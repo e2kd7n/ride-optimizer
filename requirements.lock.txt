@@ -12,8 +12,6 @@ arrow==1.4.0
     # via stravalib
 blinker==1.9.0
     # via flask
-branca==0.8.2
-    # via folium
 certifi==2026.6.17
     # via requests
 cffi==2.1.0 ; platform_python_implementation != 'PyPy'
@@ -52,8 +50,6 @@ flexcache==0.3
     # via pint
 flexparser==0.4
     # via pint
-folium==0.20.0
-    # via -r requirements.txt
 garth==0.8.0
     # via -r requirements.txt
 geographiclib==2.1
@@ -86,9 +82,7 @@ itsdangerous==2.2.0
 jinja2==3.1.6
     # via
     #   -r requirements.txt
-    #   branca
     #   flask
-    #   folium
 jiter==0.19.0
     # via anthropic
 joblib==1.5.3
@@ -114,14 +108,12 @@ narwhals==2.23.0
 numpy==2.4.6 ; python_full_version < '3.12'
     # via
     #   -r requirements.txt
-    #   folium
     #   pandas
     #   scikit-learn
     #   scipy
 numpy==2.5.1 ; python_full_version >= '3.12'
     # via
     #   -r requirements.txt
-    #   folium
     #   pandas
     #   scikit-learn
     #   scipy
@@ -202,7 +194,6 @@ pyyaml==6.0.3
 requests==2.34.2
     # via
     #   -r requirements.txt
-    #   folium
     #   garth
     #   opentelemetry-exporter-otlp-proto-http
     #   requests-oauthlib
@@ -275,5 +266,3 @@ wrapt==2.2.2
     #   opentelemetry-instrumentation
 wtforms==3.2.2
     # via flask-wtf
-xyzservices==2026.3.0
-    # via folium

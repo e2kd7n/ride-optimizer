@@ -20,7 +20,6 @@ def check_dependencies():
         'stravalib': 'stravalib',
         'pandas': 'pandas',
         'scikit-learn': 'sklearn',
-        'folium': 'folium',
         'pyyaml': 'yaml',
         'python-dotenv': 'dotenv',
     }

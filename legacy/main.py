@@ -69,7 +69,7 @@ from src.data_fetcher import StravaDataFetcher
 from src.location_finder import LocationFinder
 from src.route_analyzer import RouteAnalyzer
 from legacy.optimizer import RouteOptimizer
-from src.visualizer import RouteVisualizer
+from legacy.visualizer import RouteVisualizer  # needs folium, installed by hand
 from legacy.report_generator import ReportGenerator
 from src.long_ride_analyzer import LongRideAnalyzer
 

@@ -363,77 +363,66 @@ class TestCommuteServiceIntegration:
 
 
 @pytest.mark.unit
-class TestCommuteMapWeatherOverlay:
-    """Test commute comparison map weather overlays."""
-    
-    def test_generate_comparison_map_includes_weather_layer(self, commute_service, mock_route_group, mock_location):
-        """Map should include toggleable weather overlay and weather summary widget."""
-        home, work = mock_location
-        mock_route_group.representative_route.coordinates = [
-            (40.7128, -74.0060),
-            (40.7300, -74.0000),
-            (40.7589, -73.9851)
-        ]
-        
-        commute_service._recommender = Mock()
-        commute_service._recommender.route_groups = [mock_route_group]
-        commute_service.weather_service.get_current_weather = Mock(return_value={
-            'conditions': 'Clear',
-            'temperature_c': 20,
-            'wind_speed_kph': 10,
-            'wind_direction_cardinal': 'NW',
-            'precipitation_mm': 0,
-            'cycling_favorability': 'favorable',
-            'timestamp': datetime.now(timezone.utc).isoformat()
-        })
-        
-        routes = [{
-            'route': {
-                'id': 'route_123',
-                'name': 'Main Commute Route',
-                'coordinates': mock_route_group.representative_route.coordinates,
-                'distance': 10500,
-                'duration': 1800,
-                'elevation': 150
-            },
-            'score': 0.9,
-            'weather': {'conditions': 'Clear'}
-        }]
-        
-        html = commute_service.generate_comparison_map(routes, home, work)
-        
-        assert html is not None
-        assert 'Weather Overlay' in html
-        assert 'Main Commute Route' in html
-    
-    def test_generate_comparison_map_gracefully_handles_weather_failures(self, commute_service, mock_route_group, mock_location):
-        """Map should still render if weather fetch fails."""
-        home, work = mock_location
-        mock_route_group.representative_route.coordinates = [
-            (40.7128, -74.0060),
-            (40.7589, -73.9851)
-        ]
-        
-        commute_service._recommender = Mock()
-        commute_service._recommender.route_groups = [mock_route_group]
-        commute_service.weather_service.get_current_weather = Mock(side_effect=Exception("weather down"))
-        
-        routes = [{
-            'route': {
-                'id': 'route_123',
-                'name': 'Main Commute Route',
-                'coordinates': mock_route_group.representative_route.coordinates,
-                'distance': 10500,
-                'duration': 1800,
-                'elevation': 150
-            },
-            'score': 0.9
-        }]
-        
-        html = commute_service.generate_comparison_map(routes, home, work)
+class TestCommuteMapData:
+    """get_commute_map_data: the /api/maps/commute JSON drawn by Leaflet (#678)."""
 
-        assert html is not None
-        assert 'Main Commute Route' in html
+    @staticmethod
+    def _routes(coordinates):
+        return [
+            {'direction': 'to_work', 'score': 82,
+             'route': {'id': 'home_to_work_0', 'name': 'Lake <b>Shore</b>', 'coordinates': coordinates,
+                       'distance': 10.5, 'duration': 30, 'elevation': 150},
+             'weather': {'conditions': 'Clear', 'temperature': 70}},
+            {'direction': 'to_home', 'score': 0.6,
+             'route': {'id': 'work_to_home_0', 'name': 'Back Way', 'coordinates': coordinates[::-1],
+                       'distance': 11, 'duration': 32, 'elevation': 120}},
+        ]
+
+    def test_routes_markers_and_weather(self, commute_service, mock_location):
+        home, work = mock_location
+        coords = [(40.7128, -74.0060), (40.7300, -74.0000), (40.7589, -73.9851)]
+        commute_service.weather_service.get_current_weather = Mock(return_value={
+            'conditions': 'Sunny', 'temperature': 71, 'wind_speed': 8,
+            'wind_direction_cardinal': 'NW',
+        })
+
+        data = commute_service.get_commute_map_data(self._routes(coords), home, work)
+
+        assert data['status'] == 'success'
+        to_work, to_home = data['routes']
+        assert (to_work['direction'], to_work['color']) == ('to_work', '#0B6FA6')
+        assert (to_home['direction'], to_home['color']) == ('to_home', '#1F8A8A')
+        assert to_work['coordinates'] == [list(c) for c in coords]
+        # Strava names are free text and Leaflet renders popups/tooltips as HTML.
+        assert '<b>Shore' not in to_work['popup_html'] + to_work['tooltip']
+        assert 'Lake &lt;b&gt;Shore&lt;/b&gt;' in to_work['tooltip']
+        assert to_work['tooltip'].endswith('82%')
+        assert to_home['tooltip'].endswith('60%')
+        assert [m['kind'] for m in data['markers']] == ['home', 'work']
+        assert data['markers'][0]['position'] == [home.lat, home.lon]
+        assert 'Sunny' in data['markers'][0]['popup_html']
+        assert 'style=' not in to_work['popup_html'] + data['markers'][0]['popup_html']
+
+    def test_weather_failure_keeps_the_map(self, commute_service, mock_location):
+        home, work = mock_location
+        commute_service.weather_service.get_current_weather = Mock(side_effect=Exception("weather down"))
+
+        data = commute_service.get_commute_map_data(
+            self._routes([(40.71, -74.00), (40.75, -73.98)]), home, work)
+
+        assert len(data['routes']) == 2
+        assert [m['tooltip'] for m in data['markers']] == ['Home', 'Work']
+        assert 'Home' in data['markers'][0]['popup_html']
+
+    def test_route_without_coordinates_skipped(self, commute_service, mock_location):
+        home, work = mock_location
+        commute_service.weather_service.get_current_weather = Mock(return_value=None)
+        routes = self._routes([(40.71, -74.00), (40.75, -73.98)])
+        routes[1]['route']['coordinates'] = []
+
+        data = commute_service.get_commute_map_data(routes, home, work)
+
+        assert [r['direction'] for r in data['routes']] == ['to_work']
 
 
 @pytest.mark.unit
@@ -503,20 +492,8 @@ class TestGetNextCommuteTimeBasedDirection:
 
 
 @pytest.mark.unit
-class TestRouteColorAndConfidence:
-    """Test _get_route_color and _get_confidence_label."""
-
-    def test_route_color_high_score(self, commute_service):
-        assert commute_service._get_route_color(0.90) == '#188038'
-
-    def test_route_color_medium_score(self, commute_service):
-        assert commute_service._get_route_color(0.75) == '#188038'
-
-    def test_route_color_low_score(self, commute_service):
-        assert commute_service._get_route_color(0.55) == '#F2A900'
-
-    def test_route_color_very_low_score(self, commute_service):
-        assert commute_service._get_route_color(0.30) == '#C62828'
+class TestConfidence:
+    """Test _get_confidence_label."""
 
     def test_confidence_high(self, commute_service):
         assert commute_service._get_confidence_label(0.90) == 'high'
@@ -582,43 +559,7 @@ class TestComparisonPopup:
         assert '58%' in html
         assert '5826%' not in html
         assert '#232' not in html
-        assert commute_service._get_route_color(58.26) == '#F2A900'
         assert commute_service._get_confidence_label(90) == 'high'
-
-
-@pytest.mark.unit
-class TestWeatherMarkerStyle:
-    """Test _get_weather_marker_style."""
-
-    def test_rainy_conditions(self, commute_service):
-        weather = {'conditions': 'Light Rain', 'precipitation': 1.0}
-        icon, prefix, color = commute_service._get_weather_marker_style(weather)
-        assert icon == 'cloud-rain'
-        assert color == 'red'
-
-    def test_windy_conditions(self, commute_service):
-        weather = {'conditions': 'Clear', 'wind_speed_kph': 30}
-        icon, prefix, color = commute_service._get_weather_marker_style(weather)
-        assert icon == 'flag'
-        assert color == 'orange'
-
-    def test_cloudy_conditions(self, commute_service):
-        weather = {'conditions': 'Overcast', 'wind_speed_kph': 5}
-        icon, prefix, color = commute_service._get_weather_marker_style(weather)
-        assert icon == 'cloud'
-        assert color == 'blue'
-
-    def test_favorable_conditions(self, commute_service):
-        weather = {'conditions': 'Clear', 'wind_speed_kph': 5, 'cycling_favorability': 'favorable'}
-        icon, prefix, color = commute_service._get_weather_marker_style(weather)
-        assert icon == 'sun'
-        assert color == 'green'
-
-    def test_default_conditions(self, commute_service):
-        weather = {'conditions': 'Haze', 'wind_speed_kph': 10}
-        icon, prefix, color = commute_service._get_weather_marker_style(weather)
-        assert icon == 'cloud-sun'
-        assert color == 'lightgray'
 
 
 @pytest.mark.unit
@@ -994,43 +935,3 @@ class TestExtendRouteForWorkout:
             {'min_duration_minutes': 60, 'workout_name': 'Test'}
         )
         assert result is None
-
-
-@pytest.mark.unit
-class TestGenerateComparisonMapEmpty:
-    """Test generate_comparison_map edge cases."""
-
-    def test_empty_routes_returns_none(self, commute_service, mock_location):
-        home, work = mock_location
-        result = commute_service.generate_comparison_map([], home, work)
-        assert result is None
-
-    def test_map_with_direction_colors(self, commute_service, mock_route_group, mock_location):
-        """Routes should get direction-based colors."""
-        home, work = mock_location
-        mock_route_group.representative_route.coordinates = [
-            (40.7128, -74.0060),
-            (40.7589, -73.9851)
-        ]
-        commute_service._recommender = Mock()
-        commute_service._recommender.route_groups = [mock_route_group]
-        commute_service.weather_service.get_current_weather = Mock(return_value=None)
-
-        routes = [{
-            'route': {
-                'id': 'route_123',
-                'name': 'Test',
-                'coordinates': mock_route_group.representative_route.coordinates,
-                'distance': 10500,
-                'duration': 1800,
-                'elevation': 150
-            },
-            'direction': 'to_work',
-            'score': 0.9,
-            'weather': {}
-        }]
-
-        html = commute_service.generate_comparison_map(routes, home, work)
-        assert html is not None
-        assert '#0B6FA6' in html  # Cobalt for to_work
-

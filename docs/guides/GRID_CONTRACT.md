@@ -217,7 +217,7 @@ On mobile, maps shrink to avoid dominating the viewport:
 ```css
 @media (max-width: 767.98px) {
     .map-container,
-    .map-iframe {
+    .commute-map {
         height: var(--map-height-standard);   /* 400px */
     }
 }

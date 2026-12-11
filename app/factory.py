@@ -12,7 +12,7 @@ import secrets
 from datetime import timedelta
 from pathlib import Path
 
-from flask import Flask, g
+from flask import Flask
 from flask_wtf.csrf import CSRFProtect
 
 from app.extensions import limiter
@@ -95,17 +95,6 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         # singleton after creation, so keep CSRF enforcement in sync with it
         # dynamically instead of baking a static value in at app-creation time.
         app.config['WTF_CSRF_ENABLED'] = not app.testing
-
-    @app.before_request
-    def _generate_csp_nonce():
-        # A fresh per-request nonce, exposed to Jinja as csp_nonce() and
-        # matched into the CSP header in _register_after_request. Lets
-        # index.html authorize one small nonced inline script (which stashes
-        # the nonce for commute.js) without reopening script-src's
-        # 'unsafe-inline' — #475 follow-up for the commute-map iframe.
-        g.csp_nonce = secrets.token_urlsafe(16)
-
-    app.jinja_env.globals['csp_nonce'] = lambda: g.csp_nonce
 
     csrf = CSRFProtect(app)
     limiter.init_app(app)
@@ -307,40 +296,20 @@ def _register_after_request(app: Flask) -> None:
             # the "#475: drop CSP style-src 'unsafe-inline'" section of
             # main.css) or CSSOM property assignment (element.style.x = ...),
             # which CSP does not restrict.
-            # code.jquery.com/cdnjs are pulled in by Folium's default map
-            # template (rendered server-side, loaded into the commute map
-            # iframe below) — not used anywhere else. The 'nonce-...' value
-            # is this request's g.csp_nonce (see before_request above):
-            # index.html embeds one small nonced <script> that stashes the
-            # nonce on window; commute.js passes it to /api/commute/map, which
-            # stamps it onto every real <script> AND <style> tag in the Folium
-            # HTML (#681; commute.js also nonces its own error-page <style>
-            # block) before commute.js builds the blob: iframe —
-            # the blob document inherits index.html's CSP (same nonce, same
-            # request), so those tags validate without reopening
-            # 'unsafe-inline' for the whole app.
-            f"script-src 'self' 'nonce-{g.csp_nonce}' https://cdn.jsdelivr.net https://unpkg.com https://code.jquery.com https://cdnjs.cloudflare.com; "
-            f"style-src 'self' 'nonce-{g.csp_nonce}' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://netdna.bootstrapcdn.com; "
+            "script-src 'self' https://cdn.jsdelivr.net https://unpkg.com; "
+            "style-src 'self' https://cdn.jsdelivr.net https://unpkg.com; "
             # style-src-attr overrides style-src for the style="" HTML
-            # attribute specifically (CSP3) and is intentionally left at
-            # 'unsafe-inline': the commute-map iframe bundles Folium's
-            # default jQuery + leaflet.awesome-markers + bootstrap-glyphicons
-            # assets, which build style="" attributes at *runtime* (e.g.
-            # marker-icon coloring) — code we don't author and can't stamp a
-            # nonce onto (nonces/hashes don't apply to style attributes at
-            # all per the CSP3 spec). style-src-elem (our own <style> blocks,
-            # all 4 of them — 3 in Folium's template, 1 in commute.js's
-            # error page — are nonce-stamped) stays on the strict style-src
-            # value above, so arbitrary <style> block injection is still
-            # blocked; only attribute-level styling is relaxed, and only for
-            # this one iframe's third-party bundle.
+            # attribute specifically (CSP3) and stays 'unsafe-inline' for
+            # third-party widget code (Leaflet, Bootstrap) that may build
+            # style="" attributes at runtime — nonces/hashes don't apply to
+            # style attributes at all. style-src-elem stays on the strict
+            # style-src value above, so <style> block injection is blocked.
+            # (The Folium commute iframe that needed jQuery/cdnjs hosts, a
+            # per-request nonce and frame-src blob: was replaced by Leaflet
+            # in the page, #678.)
             "style-src-attr 'unsafe-inline'; "
             "img-src 'self' data: https: blob:; "
-            # commute.js loads the server-rendered Folium map into an
-            # <iframe> via a blob: URL (no frame-src fell back to
-            # default-src 'self', which silently broke the map entirely).
-            "frame-src 'self' blob:; "
-            "font-src 'self' https://cdn.jsdelivr.net https://netdna.bootstrapcdn.com; "
+            "font-src 'self' https://cdn.jsdelivr.net; "
             "connect-src 'self'; "
             "frame-ancestors 'none'"
         )

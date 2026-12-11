@@ -8,13 +8,9 @@ This service provides intelligent commute route recommendations based on:
 - Workout fit (TrainerRoad integration)
 """
 
-from src.folium_text import folium_escape
+import html
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime, date
-
-# folium and src.visualizer (which imports folium) are imported lazily in the
-# map-generation methods to avoid startup cost on the Pi — see the same
-# pattern in analysis_service.py.
 
 from src.next_commute_recommender import NextCommuteRecommender, CommuteRecommendation
 from src.route_analyzer import RouteGroup
@@ -234,144 +230,85 @@ class CommuteService:
         
         return result
     
-    def generate_comparison_map(self,
-                                routes: List[Dict[str, Any]],
-                                home_location: Location,
-                                work_location: Location) -> Optional[str]:
+    # Direction identity colors (brand route palette): cobalt to work, teal
+    # home. Not green/red, which mean Good/Poor everywhere else.
+    DIRECTION_COLORS = {'to_work': '#0B6FA6', 'to_home': '#1F8A8A'}
+
+    def get_commute_map_data(self,
+                             routes: List[Dict[str, Any]],
+                             home_location: Location,
+                             work_location: Location) -> Dict[str, Any]:
         """
-        Generate an interactive comparison map for all available commute routes.
-        
+        Build the commute map as /api/maps JSON, drawn with Leaflet by
+        static/js/commute.js.
+
+        Replaces the server-rendered Folium iframe (#678) with the same
+        content: the next to-work and to-home routes in their direction
+        colors with a recommendation popup, and Home/Work pins whose popups
+        carry the current weather there.
+
         Args:
-            routes: Ranked commute route options (formatted recommendations)
+            routes: Formatted recommendations (get_next_commute results),
+                each with a 'direction' key
             home_location: Home location
             work_location: Work location
-            
+
         Returns:
-            Folium HTML string or None if generation fails
+            {'status', 'center', 'zoom', 'routes', 'markers', 'layers'}.
+            popup_html and tooltip are rendered as HTML by Leaflet, so every
+            free-text value in them (Strava route names) is escaped here.
         """
-        if not routes:
-            logger.warning("No routes provided for commute comparison map")
-            return None
+        map_routes = []
+        for route_option in routes:
+            route_data = route_option.get('route') or {}
+            coordinates = route_data.get('coordinates')
+            if not coordinates:
+                logger.warning(f"Skipping commute map route {route_data.get('id')}: no coordinates")
+                continue
 
-        import folium  # lazy import to avoid startup cost on Pi
-        from src.visualizer import RouteVisualizer
+            direction = route_option.get('direction', '')
+            route_name = route_data.get('name') or f"Route {route_data.get('id')}"
+            score_pct = self._score_fraction(route_option.get('score', 0)) * 100
+            map_routes.append({
+                'direction': direction,
+                'coordinates': [[lat, lon] for lat, lon in coordinates],
+                'color': self.DIRECTION_COLORS.get(direction, '#5B7686'),  # else slate
+                'weight': 7,
+                'opacity': 0.85,
+                'popup_html': self._create_comparison_popup(route_option),
+                'tooltip': f"{html.escape(str(route_name))} • {score_pct:.0f}%",
+            })
 
+        return {
+            'status': 'success',
+            'center': [(home_location.lat + work_location.lat) / 2,
+                       (home_location.lon + work_location.lon) / 2],
+            'zoom': 13,
+            'routes': map_routes,
+            'markers': [
+                self._location_marker('home', 'Home', home_location),
+                self._location_marker('work', 'Work', work_location),
+            ],
+            'layers': [],
+        }
+
+    def _location_marker(self, kind: str, label: str, location: Location) -> Dict[str, Any]:
+        """A Home/Work pin; its popup shows the current weather there when available."""
+        popup_html = f"<strong>{label}</strong><br>{html.escape(location.name or label)}"
         try:
-            route_groups = []
-            route_lookup = {}
-            if self._recommender and getattr(self._recommender, 'route_groups', None):
-                for group in self._recommender.route_groups:
-                    route_groups.append(group)
-                    route_lookup[group.id] = group
-            
-            visualizer = RouteVisualizer(
-                route_groups=route_groups,
-                home=home_location,
-                work=work_location,
-                config=self.config
-            )
-            
-            map_obj = visualizer.create_base_map()
-            visualizer.map = map_obj
-            
-            route_layers = []
-            all_bounds = []
-            
-            for route_option in routes:
-                route_data = route_option.get('route', {})
-                route_id = route_data.get('id')
-                route_group = route_lookup.get(route_id)
-                
-                if not route_group:
-                    logger.warning(f"Skipping commute map route {route_id}: route group not found")
-                    continue
-                
-                coordinates = route_data.get('coordinates') or route_group.representative_route.coordinates
-                if not coordinates:
-                    logger.warning(f"Skipping commute map route {route_id}: no coordinates")
-                    continue
-                
-                # Direction identity colors (brand route palette): cobalt to work,
-                # teal home. Not green/red, which mean Good/Poor everywhere else.
-                direction = route_option.get('direction', '')
-                if direction == 'to_work':
-                    color = '#0B6FA6'  # Cobalt
-                elif direction == 'to_home':
-                    color = '#1F8A8A'  # Teal
-                else:
-                    # Fallback to score-based color if direction not specified
-                    color = self._get_route_color(route_option.get('score', 0))
-                
-                route_name = route_data.get('name') or route_group.name or f"Route {route_id}"
-                popup_html = self._create_comparison_popup(route_option)
-                
-                # Add route directly to map (not in FeatureGroup) so it can't be toggled off
-                # Users control visibility by clicking cards or polylines
-                folium.PolyLine(
-                    coordinates,
-                    color=color,
-                    weight=7,
-                    opacity=0.85,
-                    popup=folium.Popup(popup_html, max_width=320),
-                    # Folium drops tooltip text raw into a JS template literal, so
-                    # an unescaped Strava name could close the <script> block.
-                    tooltip=f"{folium_escape(str(route_name))} • {self._score_fraction(route_option.get('score', 0)) * 100:.0f}%",
-                    className=f"commute-route route-{route_id} direction-{direction}",
-                ).add_to(map_obj)
-                
-                all_bounds.extend([[lat, lon] for lat, lon in coordinates])
-            
-            visualizer.map = map_obj
-            visualizer.add_location_markers()
-            
-            folium.Marker(
-                [home_location.lat, home_location.lon],
-                popup=f"<b>Home</b><br>{folium_escape(home_location.name or 'Home')}",
-                tooltip="Home",
-                icon=folium.Icon(color='green', icon='home', prefix='fa')
-            ).add_to(map_obj)
-            
-            folium.Marker(
-                [work_location.lat, work_location.lon],
-                popup=f"<b>Work</b><br>{folium_escape(work_location.name or 'Work')}",
-                tooltip="Work",
-                icon=folium.Icon(color='blue', icon='briefcase', prefix='fa')
-            ).add_to(map_obj)
-            
-            if all_bounds:
-                map_obj.fit_bounds(all_bounds, padding=(30, 30))
-            
-            try:
-                self._add_commute_weather_overlay(
-                    map_obj=map_obj,
-                    routes=routes,
-                    home_location=home_location,
-                    work_location=work_location
-                )
-                visualizer.add_weather_display()
-            except Exception as weather_error:
-                logger.warning(f"Commute weather overlay unavailable: {weather_error}")
-            
-            # Add LayerControl collapsed by default, only for map type selection
-            # Route visibility is controlled by clicking cards/polylines, not layer control
-            folium.LayerControl(collapsed=True).add_to(map_obj)
-            
-            # Get the HTML and inject the route-highlighting script tag.
-            # The script itself lives in static/js/commute-map-frame.js (not
-            # inlined here) so CSP script-src doesn't need 'unsafe-inline'
-            # for it (#475).
-            map_html = map_obj.get_root().render()
-            highlight_script = '<script src="/js/commute-map-frame.js"></script>'
-
-            # Insert the script before the closing body tag
-            map_html = map_html.replace('</body>', highlight_script + '</body>')
-            
-            return map_html
-            
+            weather = self.weather_service.get_current_weather(
+                location.lat, location.lon, location_name=label)
+            if weather:
+                popup_html = self._create_weather_popup(label, weather)
         except Exception as e:
-            logger.error(f"Failed to generate commute comparison map: {e}", exc_info=True)
-            return None
-    
+            logger.warning(f"Commute map weather unavailable for {label}: {e}")
+        return {
+            'kind': kind,
+            'position': [location.lat, location.lon],
+            'popup_html': popup_html,
+            'tooltip': label,
+        }
+
     @staticmethod
     def _score_fraction(score: float) -> float:
         """Normalize a recommendation score to 0-1. The recommender scores on
@@ -380,16 +317,6 @@ class CommuteService:
         score = score or 0
         return score if score <= 1 else score / 100
 
-    def _get_route_color(self, score: float) -> str:
-        """Map recommendation score to its verdict fill (same 70/50 scale and
-        colors as the dashboard's VERDICTS table)."""
-        score = self._score_fraction(score)
-        if score >= 0.7:
-            return '#188038'
-        if score >= 0.5:
-            return '#F2A900'
-        return '#C62828'
-    
     def _get_confidence_label(self, score: float) -> str:
         """Convert numeric score to a coarse confidence label."""
         score = self._score_fraction(score)
@@ -400,116 +327,44 @@ class CommuteService:
         return 'low'
     
     def _create_comparison_popup(self, route_option: Dict[str, Any]) -> str:
-        """Create commute-specific popup HTML for comparison map routes."""
+        """Commute route popup HTML for the map (styled by .map-popup in main.css)."""
         route = route_option.get('route', {})
         weather = route_option.get('weather') or {}
-        route_name = folium_escape(route.get('name', 'Unknown Route'))
+        route_name = html.escape(str(route.get('name', 'Unknown Route')))
         distance_km = route.get('distance', 0)
         duration_min = route.get('duration', 0)
         elevation_m = route.get('elevation', 0)
         score_pct = self._score_fraction(route_option.get('score', 0)) * 100
-        
-        conditions = folium_escape(str(weather.get('conditions', 'Unavailable')))
+
+        conditions = html.escape(str(weather.get('conditions', 'Unavailable')))
         temperature = weather.get('temperature')
         wind_speed = weather.get('wind_speed')
         precipitation = weather.get('precipitation')
-        favorability = folium_escape(str(weather.get('cycling_favorability', 'unknown')).replace('_', ' ').title())
-        
+        favorability = html.escape(str(weather.get('cycling_favorability', 'unknown')).replace('_', ' ').title())
+
         weather_rows = []
         if temperature is not None:
-            weather_rows.append(f"<tr><td><b>Temp</b></td><td>{temperature:.0f}°F</td></tr>")
-        weather_rows.append(f"<tr><td><b>Conditions</b></td><td>{conditions}</td></tr>")
+            weather_rows.append(f"<tr><th>Temp</th><td>{temperature:.0f}°F</td></tr>")
+        weather_rows.append(f"<tr><th>Conditions</th><td>{conditions}</td></tr>")
         if wind_speed is not None:
-            weather_rows.append(f"<tr><td><b>Wind</b></td><td>{wind_speed:.0f} mph</td></tr>")
+            weather_rows.append(f"<tr><th>Wind</th><td>{wind_speed:.0f} mph</td></tr>")
         if precipitation is not None:
-            weather_rows.append(f"<tr><td><b>Rain</b></td><td>{precipitation:.0f}%</td></tr>")
-        weather_rows.append(f"<tr><td><b>Cycling</b></td><td>{favorability}</td></tr>")
-        
+            weather_rows.append(f"<tr><th>Rain</th><td>{precipitation:.0f}%</td></tr>")
+        weather_rows.append(f"<tr><th>Cycling</th><td>{favorability}</td></tr>")
+
         return f"""
-        <div style="font-family: Arial, sans-serif; min-width: 240px;">
-            <h4 style="margin: 0 0 10px 0;">{route_name}</h4>
-            <table style="width: 100%; font-size: 12px; border-collapse: collapse;">
-                <tr><td><b>Distance</b></td><td>{distance_km:.1f} km</td></tr>
-                <tr><td><b>Duration</b></td><td>{duration_min:.0f} min</td></tr>
-                <tr><td><b>Elevation</b></td><td>{elevation_m:.0f} m</td></tr>
-                <tr><td><b>Score</b></td><td>{score_pct:.0f}%</td></tr>
+        <div class="map-popup">
+            <div class="map-popup-title">{route_name}</div>
+            <table>
+                <tr><th>Distance</th><td>{distance_km:.1f} km</td></tr>
+                <tr><th>Duration</th><td>{duration_min:.0f} min</td></tr>
+                <tr><th>Elevation</th><td>{elevation_m:.0f} m</td></tr>
+                <tr><th>Score</th><td>{score_pct:.0f}%</td></tr>
                 {''.join(weather_rows)}
             </table>
         </div>
         """
-    
-    def _add_commute_weather_overlay(self,
-                                     map_obj: 'folium.Map',
-                                     routes: List[Dict[str, Any]],
-                                     home_location: Location,
-                                     work_location: Location) -> None:
-        """Add toggleable current weather markers for commute locations and route midpoints."""
-        import folium  # lazy import to avoid startup cost on Pi
-        weather_layer = folium.FeatureGroup(name='Weather Overlay', show=False)
-        
-        key_points: List[Tuple[str, Tuple[float, float], str]] = [
-            ('Home', (home_location.lat, home_location.lon), 'home'),
-            ('Work', (work_location.lat, work_location.lon), 'work'),
-        ]
-        
-        seen_route_ids = set()
-        for route_option in routes:
-            route = route_option.get('route', {})
-            route_id = route.get('id')
-            if route_id in seen_route_ids:
-                continue
-            seen_route_ids.add(route_id)
-            
-            coordinates = route.get('coordinates') or []
-            if not coordinates:
-                continue
-            
-            midpoint = coordinates[len(coordinates) // 2]
-            route_name = route.get('name') or f"Route {route_id}"
-            key_points.append((f"{route_name} midpoint", midpoint, 'midpoint'))
-        
-        seen_locations = set()
-        for label, coords, point_type in key_points:
-            lat, lon = coords
-            dedupe_key = (round(lat, 3), round(lon, 3), point_type)
-            if dedupe_key in seen_locations:
-                continue
-            seen_locations.add(dedupe_key)
-            
-            weather = self.weather_service.get_current_weather(lat, lon, location_name=label)
-            if not weather:
-                continue
-            
-            icon_name, icon_prefix, marker_color = self._get_weather_marker_style(weather)
-            popup_html = self._create_weather_popup(label, weather)
-            
-            folium.Marker(
-                [lat, lon],
-                popup=folium.Popup(popup_html, max_width=320),
-                tooltip=f"{folium_escape(str(label))}: {folium_escape(str(weather.get('conditions', 'Weather')))}",
-                icon=folium.Icon(color=marker_color, icon=icon_name, prefix=icon_prefix)
-            ).add_to(weather_layer)
-        
-        if weather_layer._children:
-            weather_layer.add_to(map_obj)
-    
-    def _get_weather_marker_style(self, weather: Dict[str, Any]) -> Tuple[str, str, str]:
-        """Choose weather marker icon and semantic color from conditions."""
-        conditions = str(weather.get('conditions', '')).lower()
-        wind_speed = weather.get('wind_speed_kph', weather.get('wind_speed', 0)) or 0
-        precipitation = weather.get('precipitation_mm', weather.get('precipitation', 0)) or 0
-        favorability = str(weather.get('cycling_favorability', '')).lower()
-        
-        if 'rain' in conditions or 'shower' in conditions or precipitation > 0.5:
-            return ('cloud-rain', 'fa', 'red')
-        if wind_speed >= 25:
-            return ('flag', 'fa', 'orange')
-        if 'cloud' in conditions or 'overcast' in conditions:
-            return ('cloud', 'fa', 'blue')
-        if favorability == 'favorable':
-            return ('sun', 'fa', 'green')
-        return ('cloud-sun', 'fa', 'lightgray')
-    
+
     def _create_weather_popup(self, label: str, weather: Dict[str, Any]) -> str:
         """Create compact weather popup for map markers."""
         temperature = weather.get('temperature')
@@ -536,22 +391,22 @@ class CommuteService:
             or weather.get('precipitation_prob_max')
         )
         precipitation_amount = weather.get('precipitation_mm', weather.get('precipitation'))
-        description = folium_escape(str(weather.get('conditions', 'Unavailable')))
-        stale_note = '<div style="margin-top: 6px; color: #856404;">Using cached/stale weather data</div>' if weather.get('is_stale') else ''
-        
+        description = html.escape(str(weather.get('conditions', 'Unavailable')))
+        stale_note = '<div class="map-popup-note">Using cached/stale weather data</div>' if weather.get('is_stale') else ''
+
         precip_html = ''
         if precipitation_probability is not None:
-            precip_html = f'<tr><td><b>Precip Prob</b></td><td>{float(precipitation_probability):.0f}%</td></tr>'
+            precip_html = f'<tr><th>Precip Prob</th><td>{float(precipitation_probability):.0f}%</td></tr>'
         elif precipitation_amount is not None:
-            precip_html = f'<tr><td><b>Precip</b></td><td>{float(precipitation_amount):.1f} mm</td></tr>'
-        
+            precip_html = f'<tr><th>Precip</th><td>{float(precipitation_amount):.1f} mm</td></tr>'
+
         return f"""
-        <div style="font-family: Arial, sans-serif; min-width: 220px;">
-            <h4 style="margin: 0 0 10px 0;">{folium_escape(label)}</h4>
-            <table style="width: 100%; font-size: 12px; border-collapse: collapse;">
-                <tr><td><b>Conditions</b></td><td>{description}</td></tr>
-                <tr><td><b>Temperature</b></td><td>{f'{float(temperature):.0f}°F' if temperature is not None else 'N/A'}</td></tr>
-                <tr><td><b>Wind</b></td><td>{f'{float(wind_speed):.0f} mph' if wind_speed is not None else 'N/A'} {folium_escape(str(wind_direction))}</td></tr>
+        <div class="map-popup">
+            <div class="map-popup-title">{html.escape(label)}</div>
+            <table>
+                <tr><th>Conditions</th><td>{description}</td></tr>
+                <tr><th>Temperature</th><td>{f'{float(temperature):.0f}°F' if temperature is not None else 'N/A'}</td></tr>
+                <tr><th>Wind</th><td>{f'{float(wind_speed):.0f} mph' if wind_speed is not None else 'N/A'} {html.escape(str(wind_direction))}</td></tr>
                 {precip_html}
             </table>
             {stale_note}

@@ -1917,16 +1917,79 @@ h5.card-title {
     border-color: var(--primary-color);
 }
 
-/* ===== Map iframe token (#297) ===== */
-.map-iframe {
+/* ===== Dashboard commute map (#297; Leaflet since #678) ===== */
+.commute-map {
     width: 100%;
     height: var(--map-height-standard);
-    border: none;
     display: block;
 }
 
 @media (min-width: 768px) {
-    .map-iframe { height: var(--map-height-large); }
+    .commute-map { height: var(--map-height-large); }
+}
+
+/* Home/Work pins (L.divIcon in commute.js) */
+.commute-map-pin {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-pill);
+    border: 2px solid var(--surface);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    color: var(--on-accent);
+    font-size: var(--font-size-sm);
+}
+
+.commute-map-pin-home { background: #1F8A8A; }  /* teal: the to-home line */
+.commute-map-pin-work { background: var(--accent); }  /* cobalt: the to-work line */
+
+/* Route/weather popups built in app/services/commute_service.py */
+.map-popup {
+    min-width: 220px;
+    font-size: var(--font-size-xs);
+}
+
+.map-popup-title {
+    font-weight: 600;
+    font-size: var(--font-size-sm);
+    margin-bottom: var(--space-2);
+}
+
+.map-popup table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.map-popup th {
+    font-weight: 600;
+    padding-right: var(--space-2);
+}
+
+.map-popup-note {
+    margin-top: var(--space-1);
+    color: var(--warning);
+}
+
+.commute-map-error {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    padding: var(--space-3);
+    text-align: center;
+    background: var(--bg);
+    color: var(--ink-soft);
+}
+
+.commute-map-error .bi {
+    font-size: var(--font-size-xl);
+    color: var(--warning);
+}
+
+.commute-map-error h3 {
+    font-size: var(--font-size-md);
+    color: var(--ink);
 }
 
 

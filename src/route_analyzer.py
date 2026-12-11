@@ -12,8 +12,6 @@ import json
 import hashlib
 import os
 import threading
-import subprocess
-import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
@@ -173,11 +171,10 @@ class RouteAnalyzer:
                 cached groups (cached pair metrics and group IDs are still used)
             progress_callback: Optional callable(routes_done, routes_total, direction, ...)
             stop_check: Optional callable() → bool; returns True when caller wants early exit
-            interactive: If True, background geocoding prompts for approval on stdin and
-                opens a Terminal.app window (macOS) to show progress. Only appropriate for
-                the legacy CLI (legacy/main.py) running attached to a real terminal — the web
-                service always constructs with the default False so a server-side analysis
-                run never pops up desktop windows or blocks on stdin.
+            interactive: If True, background geocoding prompts for approval on stdin.
+                Only appropriate for the legacy CLI (legacy/main.py) running attached to a
+                real terminal — the web service always constructs with the default False so
+                a server-side analysis run never blocks on stdin.
             enable_geocoding: Overrides the `route_analysis.enable_geocoding` config value
                 for this instance when not None. Used to force-disable geocoding for
                 throwaway analyzer instances (e.g. the preview pass) regardless of config.
@@ -210,10 +207,9 @@ class RouteAnalyzer:
         # it: the regroup still takes its group IDs and names from it (#614).
         self.groups_cache = self._load_groups_cache()
         
-        # Background geocoding thread and subprocess
+        # Background geocoding thread
         self._geocoding_thread = None
         self._geocoding_lock = threading.Lock()
-        self._terminal_process = None
 
         # Set when stop_check ends a grouping pass early; a partial result must
         # not be saved as the groups cache (#612).
@@ -982,8 +978,9 @@ class RouteAnalyzer:
         """
         Start background thread to geocode route names.
         This allows route grouping to complete quickly while geocoding happens in parallel.
-        Opens a new terminal window to show geocoding progress, but only when
-        self.interactive is True (CLI usage) — see __init__.
+        Progress is written to <cache_dir>/geocoding_progress.txt. The names land
+        in the route groups cache; the next analysis run carries them into
+        data/route_groups.json (via the cache hit or _assign_group_ids).
 
         Args:
             groups: List of RouteGroup objects to geocode
@@ -1016,7 +1013,7 @@ class RouteAnalyzer:
         # Don't start multiple threads
         if self._geocoding_thread and self._geocoding_thread.is_alive():
             logger.info("Background geocoding already in progress, skipping new geocoding request")
-            tqdm.write("\n⚠️  Background geocoding is already running. Check the geocoding terminal for progress.\n")
+            tqdm.write("\n⚠️  Background geocoding is already running. Check geocoding_progress.txt for progress.\n")
             return
         
         # Count routes that need geocoding (those with temporary names)
@@ -1044,7 +1041,7 @@ class RouteAnalyzer:
         tqdm.write(f"⏳ {routes_needing_geocoding} routes need geocoding")
         tqdm.write("")
         tqdm.write("📍 Background geocoding will:")
-        tqdm.write("   • Run in a separate terminal window")
+        tqdm.write("   • Run in a background thread")
         tqdm.write("   • Fetch street names from OpenStreetMap")
         tqdm.write("   • Allow you to continue using the report immediately")
         tqdm.write("   • Update route names for future runs")
@@ -1066,14 +1063,7 @@ class RouteAnalyzer:
                 tqdm.write("\n✓ Non-interactive mode: auto-approving background geocoding\n")
         
         tqdm.write("\n✓ Starting background geocoding...")
-        if self.interactive and sys.platform == 'darwin':
-            tqdm.write("  A new terminal window will open to show progress.\n")
-        elif self.interactive:
-            progress_file = self.cache_dir / 'geocoding_progress.txt'
-            tqdm.write(f"  Progress terminal windows are only supported on macOS; "
-                       f"track progress in {progress_file}\n")
-        else:
-            tqdm.write("  Running quietly in the background (non-interactive mode).\n")
+        tqdm.write(f"  Track progress in {self.cache_dir / 'geocoding_progress.txt'}\n")
 
         self._geocoding_thread = threading.Thread(
             target=self._geocode_routes_background,
@@ -1083,75 +1073,6 @@ class RouteAnalyzer:
         )
         self._geocoding_thread.start()
 
-        # Only pop open a desktop terminal window for the interactive legacy CLI (legacy/main.py).
-        # The web service constructs RouteAnalyzer with interactive=False so a server-side
-        # analysis run never spawns Terminal.app windows on the host running it.
-        if self.interactive:
-            self._open_geocoding_terminal(routes_needing_geocoding)
-    
-    def _open_geocoding_terminal(self, total_routes: int) -> None:
-        """
-        Open a new terminal window to show geocoding progress.
-        Creates a progress file that the terminal monitors.
-        
-        Args:
-            total_routes: Total number of routes being geocoded
-        """
-        if sys.platform != 'darwin':
-            # osascript/Terminal.app is macOS-only; geocoding still proceeds
-            # in the background, just without a monitor window.
-            logger.debug("Skipping geocoding terminal window: not on macOS")
-            return
-
-        try:
-            # Create progress file with absolute path
-            progress_file = self.cache_dir / 'geocoding_progress.txt'
-            progress_file_abs = progress_file.resolve()  # Get absolute path
-            
-            with open(progress_file, 'w') as f:
-                f.write(f"🌐 Route Geocoding Progress\n")
-                f.write(f"{'='*60}\n")
-                f.write(f"Total routes: {total_routes}\n")
-                f.write(f"Progress: 0/{total_routes}\n")
-                f.write(f"{'='*60}\n\n")
-                f.write("Starting geocoding...\n")
-            
-            # Open new terminal window with tail command to monitor progress
-            # Use osascript on macOS to open Terminal.app
-            # Use absolute path to ensure terminal can find the file
-            script = f'''
-tell application "Terminal"
-    do script "echo '🌐 Route Geocoding Monitor'; echo ''; tail -f {progress_file_abs}; echo ''; echo 'Press Ctrl+C to close this window'"
-    activate
-end tell
-'''
-            # Start subprocess in a new session to properly detach it
-            # Use subprocess.run in background to avoid ResourceWarning
-            import threading
-            def start_terminal():
-                try:
-                    subprocess.run(
-                        ['osascript', '-e', script],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False
-                    )
-                except Exception as e:
-                    # Not critical — geocoding_progress.txt is already being written
-                    # unconditionally by _geocode_routes_background, so the user can
-                    # still monitor progress by hand even if the terminal never opens.
-                    logger.debug(f"Could not open geocoding monitor terminal: {e}")
-            
-            # Start in a daemon thread so it doesn't block exit
-            terminal_thread = threading.Thread(target=start_terminal, daemon=True)
-            terminal_thread.start()
-            # Don't wait for the thread - let it run independently
-            # The terminal window will remain open for the user to monitor
-            
-        except Exception as e:
-            logger.warning(f"Could not open geocoding terminal: {e}")
-            # Not critical, continue anyway
-    
     @staticmethod
     def _dedupe_route_names(all_groups_for_direction: List[RouteGroup]) -> None:
         """
@@ -1303,7 +1224,7 @@ end tell
                 tz_name = time_module.tzname[time_module.daylight]
                 start_time_formatted = f"{start_time.strftime('%Y-%m-%d %H:%M:%S')} {tz_name}"
                 
-                with open(progress_file, 'w') as f:
+                with open(progress_file, 'w', encoding='utf-8') as f:
                     f.write(f"{'='*70}\n")
                     f.write(f"🌐 ROUTE GEOCODING IN PROGRESS\n")
                     f.write(f"{'='*70}\n")
@@ -1324,8 +1245,8 @@ end tell
             
             # Phase 1: Geocode routes with concise progress
             try:
-                with open(progress_file, 'a') as f:
-                    f.write(f"[{timestamp()}] Phase 1/2: Geocoding route names\n")
+                with open(progress_file, 'a', encoding='utf-8') as f:
+                    f.write(f"[{timestamp()}] Phase 1/3: Geocoding route names\n")
                     f.write(f"{'-'*70}\n")
             except OSError as e:
                 logger.debug(f"Failed to write progress file: {e}")
@@ -1349,7 +1270,7 @@ end tell
                     
                     # Update progress file with concise output (2 lines per route)
                     try:
-                        with open(progress_file, 'a') as f:
+                        with open(progress_file, 'a', encoding='utf-8') as f:
                             progress_pct = (i / len(groups_to_geocode)) * 100
                             bar_length = 30
                             filled = int(bar_length * i / len(groups_to_geocode))
@@ -1378,7 +1299,7 @@ end tell
                         import time as time_module
                         tz_name = time_module.tzname[time_module.daylight]
                         
-                        with open(progress_file, 'a') as f:
+                        with open(progress_file, 'a', encoding='utf-8') as f:
                             if is_rate_limit:
                                 resume_time = datetime.now() + timedelta(hours=4)
                                 resume_time_formatted = f"{resume_time.strftime('%Y-%m-%d %H:%M:%S')} {tz_name}"
@@ -1415,9 +1336,9 @@ end tell
 
             # Phase 2: Saving caches
             try:
-                with open(progress_file, 'a') as f:
+                with open(progress_file, 'a', encoding='utf-8') as f:
                     f.write(f"\n{'-'*70}\n")
-                    f.write(f"[{timestamp()}] Phase 2/4: Saving geocoding cache\n")
+                    f.write(f"[{timestamp()}] Phase 2/3: Saving geocoding cache\n")
                     f.write(f"{'-'*70}\n")
             except OSError as e:
                 logger.debug(f"Failed to write progress file: {e}")
@@ -1426,16 +1347,16 @@ end tell
             logger.info("Geocoding cache saved to disk")
             
             try:
-                with open(progress_file, 'a') as f:
+                with open(progress_file, 'a', encoding='utf-8') as f:
                     f.write(f"[{timestamp()}] ✓ Geocoding cache saved\n")
             except OSError as e:
                 logger.debug(f"Failed to write progress file: {e}")
             
             # Phase 3: Save route groups cache with updated names
             try:
-                with open(progress_file, 'a') as f:
+                with open(progress_file, 'a', encoding='utf-8') as f:
                     f.write(f"\n{'-'*70}\n")
-                    f.write(f"[{timestamp()}] Phase 3/4: Saving route groups cache with updated names\n")
+                    f.write(f"[{timestamp()}] Phase 3/3: Saving route groups cache with updated names\n")
                     f.write(f"{'-'*70}\n")
             except OSError as e:
                 logger.debug(f"Failed to write progress file: {e}")
@@ -1452,7 +1373,7 @@ end tell
             logger.info("Route groups cache saved with updated names")
             
             try:
-                with open(progress_file, 'a') as f:
+                with open(progress_file, 'a', encoding='utf-8') as f:
                     f.write(f"[{timestamp()}] ✓ Route groups cache saved with {geocoded_count} updated names\n")
             except OSError as e:
                 logger.debug(f"Failed to write progress file: {e}")
@@ -1462,57 +1383,12 @@ end tell
             logger.info(f"Background geocoding completed: {geocoded_count}/{len(groups_to_geocode)} routes successfully named")
             
             # Write completion summary with timezone
-            # Phase 4: Migrate to web app data directory
-            try:
-                with open(progress_file, 'a') as f:
-                    f.write(f"\n{'-'*70}\n")
-                    f.write(f"[{timestamp()}] Phase 4/4: Migrating to web app data directory\n")
-                    f.write(f"{'-'*70}\n")
-            except OSError as e:
-                logger.debug(f"Failed to write progress file: {e}")
-            
-            migration_success = False
-            try:
-                # Run migration script to copy data to web app directory
-                import subprocess
-                result = subprocess.run(
-                    [sys.executable, 'scripts/migrate_cache_to_json_storage.py'],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=30
-                )
-                migration_success = (result.returncode == 0)
-                
-                if migration_success:
-                    logger.info("Successfully migrated geocoded data to web app directory")
-                    try:
-                        with open(progress_file, 'a') as f:
-                            f.write(f"[{timestamp()}] ✓ Data migrated to web app (data/route_groups.json)\n")
-                    except OSError as e:
-                        logger.debug(f"Failed to write progress file: {e}")
-                else:
-                    logger.warning(f"Migration script failed: {result.stderr}")
-                    try:
-                        with open(progress_file, 'a') as f:
-                            f.write(f"[{timestamp()}] ⚠️  Migration failed (see logs)\n")
-                    except OSError as e:
-                        logger.debug(f"Failed to write progress file: {e}")
-            except Exception as e:
-                logger.warning(f"Failed to run migration script: {e}")
-                try:
-                    with open(progress_file, 'a') as f:
-                        f.write(f"[{timestamp()}] ⚠️  Migration error: {str(e)[:50]}\n")
-                except OSError as write_err:
-                    logger.debug(f"Failed to write progress file: {write_err}")
-            
-            # Write completion summary with timezone
             try:
                 import time as time_module
                 tz_name = time_module.tzname[time_module.daylight]
                 end_time_formatted = f"{end_time.strftime('%Y-%m-%d %H:%M:%S')} {tz_name}"
                 
-                with open(progress_file, 'a') as f:
+                with open(progress_file, 'a', encoding='utf-8') as f:
                     f.write(f"\n{'='*70}\n")
                     f.write(f"✅ GEOCODING COMPLETE!\n")
                     f.write(f"{'='*70}\n")
@@ -1521,18 +1397,8 @@ end tell
                     f.write(f"Successfully named: {geocoded_count}/{len(groups_to_geocode)} routes\n")
                     if failed_count > 0:
                         f.write(f"Failed: {failed_count} routes\n")
-                    f.write(f"\n✅ Route names have been saved to cache.\n")
-                    if migration_success:
-                        f.write(f"✅ Geocoded names migrated to web app.\n")
-                        f.write(f"\n📋 TO SEE UPDATED ROUTE NAMES:\n")
-                        f.write(f"   • Refresh your web dashboard - names are already updated!\n")
-                        f.write(f"   • Or re-run: python -m legacy.main --analyze\n")
-                    else:
-                        f.write(f"\n📋 TO SEE UPDATED ROUTE NAMES IN WEB APP:\n")
-                        f.write(f"   1. Run: python3 scripts/migrate_cache_to_json_storage.py\n")
-                        f.write(f"   2. Refresh your web dashboard\n")
-                        f.write(f"\n📋 TO SEE UPDATED ROUTE NAMES IN CLI REPORT:\n")
-                        f.write(f"   • Re-run: python -m legacy.main --analyze\n")
+                    f.write(f"\n✅ Route names have been saved to the route groups cache.\n")
+                    f.write(f"   They reach the web app (data/route_groups.json) on the next analysis run.\n")
                     f.write(f"\n💡 The cache has been updated, so the next run will be fast!\n")
                     f.write(f"{'='*70}\n")
             except OSError as e:
@@ -1543,7 +1409,7 @@ end tell
             error_msg = str(e)
             error_type = type(e).__name__
             try:
-                with open(progress_file, 'a') as f:
+                with open(progress_file, 'a', encoding='utf-8') as f:
                     f.write(f"\n{'='*70}\n")
                     f.write(f"❌ GEOCODING FAILED\n")
                     f.write(f"{'='*70}\n")

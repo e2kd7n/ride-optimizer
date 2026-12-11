@@ -4,7 +4,7 @@
  * Handles:
  * - Loading commute data from /api/commute
  * - Rendering route cards with metrics
- * - Loading interactive map from /api/commute/map
+ * - Drawing the commute map with Leaflet from /api/maps/commute
  * - Card/map interaction (click to highlight and zoom)
  */
 
@@ -13,6 +13,12 @@
     
     let commuteData = null;
     let activeCard = null;
+    let commuteMap = null;
+    // Route polylines by card direction ('to-work' / 'to-home').
+    const routeLines = {};
+
+    // The API's direction keys use underscores; the cards use hyphens.
+    const CARD_DIRECTION = { to_work: 'to-work', to_home: 'to-home' };
     
     /**
      * Initialize the commute view
@@ -20,30 +26,6 @@
     function init() {
         console.log('Initializing commute view...');
         loadCommuteData();
-        setupMessageListener();
-    }
-    
-    /**
-     * Setup listener for messages from map iframe
-     */
-    function setupMessageListener() {
-        window.addEventListener('message', (event) => {
-            // Only trust our own map iframe, and only known directions: the
-            // value goes into a CSS selector below.
-            const mapIframe = document.getElementById('commute-map-container');
-            if (!mapIframe || event.source !== mapIframe.contentWindow) return;
-            if (event.data && event.data.type === 'routeClicked') {
-                // Update card selection when polyline is clicked in map
-                // The frame sends the polyline's class suffix (to_work/to_home);
-                // cards use to-work/to-home.
-                const direction = { to_work: 'to-work', to_home: 'to-home' }[event.data.direction];
-                if (!direction) return;
-                const card = document.querySelector(`.commute-card.${direction}`);
-                if (card) {
-                    handleCardClick(card, direction);
-                }
-            }
-        });
     }
     
     /**
@@ -205,69 +187,112 @@
     }
     
     /**
-     * Highlight a route on the map by manipulating polylines via iframe
+     * Emphasise the selected direction's route and subdue the other one
      */
     function highlightRouteOnMap(direction) {
-        const mapIframe = document.getElementById('commute-map-container');
-        if (!mapIframe || !mapIframe.contentWindow) {
-            console.warn('Map iframe not accessible');
-            return;
-        }
-        
-        try {
-            // Send message to iframe to highlight the route
-            // The iframe will need to listen for this message and update polyline styles
-            const message = {
-                type: 'highlightRoute',
-                direction: direction
-            };
-            mapIframe.contentWindow.postMessage(message, '*');
-        } catch (error) {
-            console.error('Failed to communicate with map iframe:', error);
-        }
+        Object.entries(routeLines).forEach(([lineDirection, line]) => {
+            const selected = lineDirection === direction;
+            line.setStyle({ opacity: selected ? 1 : 0.3, weight: selected ? 8 : 5 });
+            if (selected) line.bringToFront();
+        });
     }
-    
+
     /**
-     * Load commute map
+     * Home/Work pin: a round marker in the brand colors (CSS .commute-map-pin)
+     */
+    function pinIcon(kind) {
+        const icon = kind === 'work' ? 'bi-briefcase-fill' : 'bi-house-fill';
+        return L.divIcon({
+            className: `commute-map-pin commute-map-pin-${kind === 'work' ? 'work' : 'home'}`,
+            html: `<i class="bi ${icon}" aria-hidden="true"></i>`,
+            iconSize: [32, 32],
+            iconAnchor: [16, 16],
+            popupAnchor: [0, -16],
+        });
+    }
+
+    /**
+     * Draw the commute map from /api/maps/commute. popup_html and tooltip
+     * come HTML-escaped from the server (app/services/commute_service.py).
+     */
+    function renderCommuteMap(data) {
+        const container = document.getElementById('commute-map-container');
+        if (!container) return;
+        if (commuteMap) {
+            commuteMap.remove();
+            Object.keys(routeLines).forEach(key => delete routeLines[key]);
+        }
+
+        commuteMap = L.map(container).setView(data.center, data.zoom || 13);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors',
+            maxZoom: 19
+        }).addTo(commuteMap);
+
+        const bounds = L.latLngBounds([]);
+        (data.routes || []).forEach(route => {
+            const line = L.polyline(route.coordinates, {
+                color: route.color,
+                weight: route.weight || 7,
+                opacity: route.opacity || 0.85,
+            }).addTo(commuteMap);
+            line.bindPopup(route.popup_html, { maxWidth: 320 });
+            line.bindTooltip(route.tooltip, { sticky: true, className: 'route-tooltip' });
+            bounds.extend(line.getBounds());
+
+            const direction = CARD_DIRECTION[route.direction];
+            if (direction) {
+                routeLines[direction] = line;
+                // Clicking a route selects its card, like clicking the card
+                line.on('click', () => {
+                    const card = document.querySelector(`.commute-card.${direction}`);
+                    if (card) handleCardClick(card, direction);
+                    else highlightRouteOnMap(direction);
+                });
+            }
+        });
+
+        (data.markers || []).forEach(marker => {
+            L.marker(marker.position, { icon: pinIcon(marker.kind), title: marker.tooltip })
+                .addTo(commuteMap)
+                .bindPopup(marker.popup_html, { maxWidth: 320 })
+                .bindTooltip(marker.tooltip);
+            bounds.extend(marker.position);
+        });
+
+        if (bounds.isValid()) {
+            commuteMap.fitBounds(bounds, { padding: [30, 30] });
+        }
+        if (activeCard) highlightRouteOnMap(activeCard);
+        // Layout may not be final at init (card heights settle after render)
+        setTimeout(() => commuteMap && commuteMap.invalidateSize(), 100);
+    }
+
+    /**
+     * Load commute map data
      */
     async function loadCommuteMap() {
-        const mapContainer = document.getElementById('commute-map-container');
-        
+        const container = document.getElementById('commute-map-container');
+        if (!container) return;
+        if (typeof L === 'undefined') {
+            showMapError(container, 'Map library failed to load');
+            return;
+        }
+
         try {
-            // The blob document below inherits this page's CSP, which only
-            // allows inline scripts/styles carrying this request's nonce
-            // (window.__cspNonce, stashed by a nonced <script> in index.html
-            // — see app/factory.py's CSP header comment). The server stamps
-            // it onto the Folium map's real <script>/<style> tags with an
-            // HTML tokenizer (#681); rewriting the HTML here with a regex
-            // would also have nonced any "<script" text inside it.
-            const mapUrl = window.__cspNonce
-                ? `/api/commute/map?nonce=${encodeURIComponent(window.__cspNonce)}`
-                : '/api/commute/map';
-            const response = await fetch(mapUrl);
-
-            if (response.ok) {
-                const mapHtml = await response.text();
-
-                // Create a blob URL for the map HTML
-                const blob = new Blob([mapHtml], { type: 'text/html' });
-                const url = URL.createObjectURL(blob);
-                
-                mapContainer.src = url;
-                
-                // Clean up blob URL after load
-                mapContainer.onload = () => {
-                    URL.revokeObjectURL(url);
-                };
+            const response = await fetch('/api/maps/commute');
+            const data = await response.json();
+            if (response.ok && data.status === 'success') {
+                renderCommuteMap(data);
             } else {
-                showMapError(mapContainer, 'Failed to load map');
+                showMapError(container, data.message || 'Failed to load map');
             }
         } catch (error) {
             console.error('Error loading commute map:', error);
-            showMapError(mapContainer, 'Unable to load map');
+            showMapError(container, 'Unable to load map');
         }
     }
-    
+
     /**
      * Show error message in cards container
      */
@@ -291,46 +316,19 @@
      * Show error message in map container
      */
     function showMapError(container, message) {
-        const errorHtml = `
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <style${window.__cspNonce ? ` nonce="${window.__cspNonce}"` : ''}>
-                    body {
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        height: 100vh;
-                        margin: 0;
-                        font-family: Arial, sans-serif;
-                        background: #F3F6F7;
-                    }
-                    .error-message {
-                        text-align: center;
-                        padding: 2rem;
-                    }
-                    .error-icon {
-                        font-size: 3rem;
-                        color: #C98A1D;
-                        margin-bottom: 1rem;
-                    }
-                </style>
-            </head>
-            <body>
-                <div class="error-message">
-                    <div class="error-icon">⚠️</div>
-                    <h3>Map Unavailable</h3>
-                    <p>${escapeHtml(message)}</p>
-                </div>
-            </body>
-            </html>
+        if (commuteMap) {
+            commuteMap.remove();
+            commuteMap = null;
+        }
+        container.innerHTML = `
+            <div class="commute-map-error" role="status">
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                <h3>Map Unavailable</h3>
+                <p>${escapeHtml(message)}</p>
+            </div>
         `;
-        
-        const blob = new Blob([errorHtml], { type: 'text/html' });
-        const url = URL.createObjectURL(blob);
-        container.src = url;
     }
-    
+
     // Initialize on DOM ready
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);

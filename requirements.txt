@@ -3,7 +3,6 @@ pandas>=1.5.0
 numpy>=1.23.0
 scikit-learn>=1.1.0
 geopy>=2.3.0
-folium>=0.14.0
 jinja2>=3.1.0
 pyyaml>=6.0
 python-dotenv>=0.21.0
@@ -28,3 +27,6 @@ anthropic>=2.3.0  # optional ride chat on the Reports page (#608); idle without 
 # legacy/main.py; degrades gracefully when absent — #467, #498). Install manually if
 # you need the CLI PDF reports:
 #   pip install "qrcode[pil]>=7.4.2" "weasyprint>=60.0"
+# The legacy CLI's Folium maps (legacy/visualizer.py) also need folium; the web app
+# draws its maps with Leaflet (#678):
+#   pip install "folium>=0.14.0"
