@@ -98,7 +98,7 @@ The automated check finds **83 walk networks in the area that join two or more d
 
 In addition, **49 walk networks join ride networks that are otherwise disconnected.** Without walking, those areas can't be reached by bike at all. 238 z17 tiles are reachable only on foot (ride-only roadless 4,515 against 4,277 with walking).
 
-**Verdict:** the footpath-joins-dead-ends pattern is present and flagged as walk edges, and the short ones (8–40 m) look like exactly the screenshot's kind. **Still to confirm by eye:** that the specific streets in the rider's screenshot are among them. Open the debug layer at Lake–Cook Road and click the dashed orange edges. Each one links to its OSM way.
+**Verdict:** the footpath-joins-dead-ends pattern is present and flagged as walk edges, and the short ones (8–40 m) look like exactly the screenshot's kind. **Rider's example, identified 2026-12-11:** [OSM way 276426445](https://www.openstreetmap.org/way/276426445), a `highway=footway` (no bicycle tag) from Marion Ave (~42.1543) north to Hastings Ave below Stonegate Dr (~42.1552). It links two through streets rather than dead ends, so the dead-end check above doesn't list it. M1+ must keep it as a walk edge and must exclude the private path and steps beside it (ways 1187674063, 1187674059). The `lake-cook` benchmark scenario is now centred on it. **Still to confirm in the debug layer:** that this way is built as a walk edge. Open the debug layer at Lake–Cook Road and click the dashed orange edges. Each one links to its OSM way.
 
 **Walk-edge lengths** (for the 300 m cap): p50 14 m, p90 74 m, p99 342 m. 273 of 21,412 single edges are longer than 300 m. The cap therefore bites only on park and forest trails, not on cut-throughs, which is the intended effect.
 

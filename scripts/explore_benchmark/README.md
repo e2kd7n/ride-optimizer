@@ -61,7 +61,7 @@ new scenarios that way (CLAUDE.md "Privacy").
 | `home-loop` | Edgewater loop with no drawn area (coverage = map viewport): dense, mostly-claimed ground. |
 | `frontier` | Edgewater loop in Frontier mode over a wide viewport, 30 mi. |
 | `ptp` | Wild point-to-point across West Ridge / Lincolnwood in a drawn area, 35 mi. |
-| `lake-cook` | Loop along the Lake–Cook county line, where dead-end streets are joined only by footpaths (own-router §1), 15 mi. The box is a best guess at the rider's example; adjust it if the footpath cluster is elsewhere. |
+| `lake-cook` | The rider's own example (confirmed 2026-12-11), 10 mi loop: just north of Lake–Cook Rd at Hastings Ave, the Stonegate Dr / Timber Hill streets reach Marion Ave only through a short footway, [OSM way 276426445](https://www.openstreetmap.org/way/276426445) (`highway=footway`, no bicycle tag), so ORS goes around via Green Bay Rd. The private path and steps beside it (ways 1187674063, 1187674059) must not be used. Once the own router has walk connections (M3+), check that its route takes that footway; the results JSON doesn't store geometry yet, so add a via-check then. |
 
 Water comes from the app's own `/api/exploration/roadless-tiles` (the same lookup the Explore
 page uses). Water for a cold area downloads in the background, so an incomplete lookup is
@@ -112,7 +112,7 @@ identical numbers.
 | home-loop | 47.8 | 61 | 1.28 | 116 | 4 | 12 | 4 (0.4) | 12 | 3 | y | 16 |
 | frontier | 60.3 | 105 | 1.74 | 119 | 5 | 16 | 4 (0.5) | 58 | 0 | y | 12 |
 | ptp | 66.9 | 80 | 1.20 | 155 | 7 | 15 | 1 (0.1) | 15 | 3 | y | 16, budget hit |
-| lake-cook | 25.5 | 67 | 2.63 | 72 | 10 | 14 | 1 (0.1) | 30 | 0 | y | 12 |
+| lake-cook | 18.5 | 19 | 1.02 | 40 | 6 | 7 | 0 (0.0) | 5 | 0 | y | 12 |
 
 **History of the `drawn-box` scenario:**
 

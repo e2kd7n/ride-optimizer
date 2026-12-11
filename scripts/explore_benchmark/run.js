@@ -21,7 +21,7 @@
 //   home-loop   47.8   61    1.28  116     4  12     4 (0.4)      12    3        16
 //   frontier    60.3  105    1.74  119     5  16     4 (0.5)      58    0        12
 //   ptp         66.9   80    1.20  155     7  15     1 (0.1)      15    3        16 (call budget hit)
-//   lake-cook   25.5   67    2.63   72    10  14     1 (0.1)      30    0        12
+//   lake-cook   18.5   19    1.02   40     6   7     0 (0.0)       5    0        12   (re-aimed 2026-12-11, dc19540)
 // The 2026-11-08 reference (code 931e4b2, Nov coverage, shoreline approximation):
 //   drawn-box 87.3 km · 109 tiles · 228 turns · 16 U-turns · 10 left. 931e4b2 on
 //   today's coverage gives 83.1 km · 105 · 222 · 15 · 11, so most of that gap is new rides.

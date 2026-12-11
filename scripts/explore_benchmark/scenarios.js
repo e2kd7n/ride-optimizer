@@ -47,11 +47,15 @@ module.exports = {
         start: { lat: 42.00, lon: -87.69 }, end: { lat: 41.99, lon: -87.69 },
         area: [41.975, -87.775, 42.050, -87.665], km: 35 * MI, optimizeFor: 'infill',
     },
-    // Dead-end streets along the Lake-Cook county line joined only by
-    // footpaths (own-router ARCHITECTURE.md §1): the case ORS can't plan.
+    // The rider's own example (confirmed 2026-12-11): just north of Lake-Cook
+    // Road at Hastings Ave, the Stonegate Dr / Timber Hill streets reach Marion
+    // Ave only through a short footway (OSM way 276426445, highway=footway, no
+    // bicycle tag), so ORS goes around via Green Bay Rd. Private path/steps
+    // next to it (ways 1187674063, 1187674059) must NOT be used. A planner with
+    // walk connections (own router) should take the footway.
     'lake-cook': {
-        desc: 'Lake-Cook county line: dead-end streets joined by footpaths',
-        start: { lat: 42.15, lon: -87.81 }, end: null,
-        area: [42.135, -87.86, 42.17, -87.76], km: 15 * MI, optimizeFor: 'infill',
+        desc: 'Lake-Cook Rd at Hastings Ave: streets joined only by a footway (rider example)',
+        start: { lat: 42.16, lon: -87.79 }, end: null,
+        area: [42.145, -87.81, 42.17, -87.77], km: 10 * MI, optimizeFor: 'infill',
     },
 };
