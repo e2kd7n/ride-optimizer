@@ -152,16 +152,36 @@ async function loadWorkoutStrip() {
         container.innerHTML = html;
         container.style.display = '';
 
-        container.querySelectorAll('.workout-option-card').forEach(card => {
-            card.addEventListener('click', () => {
-                container.querySelectorAll('.workout-option-card').forEach(c => c.classList.remove('active'));
-                card.classList.add('active');
-            });
-        });
+        bindWorkoutOptionCards(container);
     } catch (error) {
         console.warn('Workout options unavailable:', error);
         renderBasicWorkoutStrip(container);
     }
+}
+
+/**
+ * Select one workout option card. The cards are role="button", so they get
+ * Enter/Space activation alongside click (#675) and report their selection
+ * through aria-pressed, not just the `active` class.
+ */
+function selectWorkoutOptionCard(container, card) {
+    container.querySelectorAll('.workout-option-card').forEach(c => {
+        c.classList.toggle('active', c === card);
+        c.setAttribute('aria-pressed', c === card ? 'true' : 'false');
+    });
+}
+
+function bindWorkoutOptionCards(container) {
+    container.querySelectorAll('.workout-option-card').forEach(card => {
+        card.setAttribute('aria-pressed', card.classList.contains('active') ? 'true' : 'false');
+        card.addEventListener('click', () => selectWorkoutOptionCard(container, card));
+        card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+                e.preventDefault();
+                selectWorkoutOptionCard(container, card);
+            }
+        });
+    });
 }
 
 function renderBasicWorkoutStrip(container) {
@@ -189,6 +209,8 @@ function renderWorkoutOptionCards(options, esc) {
 
     if (options.commute) {
         const c = options.commute;
+        // fit_score 0 is the API's "no workout-fit data" sentinel
+        // (commute_bp), so 0 stays the neutral badge, not a "Poor 0" chip.
         const scorePct = Math.round((c.fit_score || 0) * 100);
         cards.push(`
             <div class="workout-option-card active" data-option="commute" role="button" tabindex="0">
@@ -206,6 +228,8 @@ function renderWorkoutOptionCards(options, esc) {
 
     if (options.workout_ride) {
         const wr = options.workout_ride;
+        // fit_score 0 is the API's "no workout-fit data" sentinel
+        // (commute_bp), so 0 stays the neutral badge, not a "Poor 0" chip.
         const scorePct = Math.round((wr.fit_score || 0) * 100);
         cards.push(`
             <div class="workout-option-card" data-option="workout_ride" role="button" tabindex="0">
@@ -229,7 +253,7 @@ function renderWorkoutOptionCards(options, esc) {
                 <div class="fw-semibold small">${esc(gr.name)}</div>
                 <div class="d-flex gap-2 small text-muted">
                     ${gr.avg_duration_minutes ? `<span>~${gr.avg_duration_minutes} min</span>` : ''}
-                    ${gr.avg_distance_miles ? `<span>~${gr.avg_distance_miles} mi</span>` : ''}
+                    ${gr.avg_distance_miles ? `<span>~${window.formatDistance(window.milesToKm(gr.avg_distance_miles))}</span>` : ''}
                 </div>
                 <span class="badge bg-secondary mt-1">${gr.frequency}x ridden</span>
             </div>`);
@@ -357,8 +381,8 @@ function renderWorkoutRideOption(workoutRide) {
                         <span class="small fw-semibold">${esc(ride.name)}</span>
                         <div class="d-flex gap-2 small text-muted">
                             <span><i class="bi bi-clock" aria-hidden="true"></i> ${ride.duration_minutes} min</span>
-                            <span><i class="bi bi-signpost" aria-hidden="true"></i> ${ride.distance_miles.toFixed(1)} mi</span>
-                            <span><i class="bi bi-graph-up" aria-hidden="true"></i> ${ride.elevation_ft} ft</span>
+                            <span><i class="bi bi-signpost" aria-hidden="true"></i> ${window.formatDistance(window.milesToKm(ride.distance_miles))}</span>
+                            <span><i class="bi bi-graph-up" aria-hidden="true"></i> ${window.formatElevation(window.feetToMeters(ride.elevation_ft))}</span>
                         </div>
                     </div>
                     ${verdictChip(rating, `${VERDICTS[rating].word} <span class="glance-chip-num">${scorePct}</span>`)}
@@ -405,7 +429,8 @@ function getWeatherIcon(conditions, temp) {
 
 /**
  * Get temperature color class
- * Issue #116 - Color-coded temperature ranges
+ * Issue #116 - Color-coded temperature ranges. `temp` is always °F (what the
+ * weather APIs send); only the displayed value is converted (#672).
  */
 function getTempColorClass(temp) {
     if (temp >= 85) return 'text-danger';  // Hot (red)
@@ -431,7 +456,7 @@ function getWindArrow(direction) {
 
 /**
  * Get wind speed color and description
- * Issue #116 - Wind visualization
+ * Issue #116 - Wind visualization. `speed` is always mph (API units).
  */
 function getWindInfo(speed) {
     if (speed >= 25) return { color: 'text-danger', desc: 'Very Windy' };
@@ -460,14 +485,17 @@ async function loadWeather() {
         const windArrow = getWindArrow(current.wind_direction);
         const windInfo = getWindInfo(current.wind_speed);
         const severity = window.getWeatherSeverity(current); // Issue #112 - Weather severity
+        // /api/weather sends °F and mph; show them in the rider's units (#672).
+        const tempF = (f) => (f == null ? '—' : window.formatTemperature(window.fahrenheitToCelsius(f), 0));
+        const windStr = current.wind_speed == null ? '—' : window.formatSpeed(window.mphToKmh(current.wind_speed), 0);
 
         const html = `
             <div class="weather-icon">
                 <i class="bi ${weatherIcon}"></i>
             </div>
             <div>
-                <div class="weather-temp">${current.temperature}°F</div>
-                <small class="opacity-90">Feels like ${current.feels_like}°F</small>
+                <div class="weather-temp">${tempF(current.temperature)}</div>
+                <small class="opacity-90">Feels like ${tempF(current.feels_like)}</small>
             </div>
             <div class="weather-details flex-grow-1">
                 <div class="weather-detail-item">
@@ -477,7 +505,7 @@ async function loadWeather() {
                 </div>
                 <div class="weather-detail-item">
                     <i class="bi bi-wind"></i>
-                    <span>${current.wind_speed} mph ${windArrow} ${esc(current.wind_direction)}</span>
+                    <span>${windStr} ${windArrow} ${esc(current.wind_direction)}</span>
                 </div>
                 <div class="weather-detail-item">
                     <i class="bi bi-droplet"></i>
@@ -494,9 +522,9 @@ async function loadWeather() {
                 </div>
             </div>
             ${weather.timestamp ? `
-                <div class="weather-detail-item timestamp-display opacity-80" data-timestamp="${weather.timestamp}" title="${formatAbsoluteTime(weather.timestamp)}">
+                <div class="weather-detail-item timestamp-display opacity-80" data-timestamp="${esc(weather.timestamp)}" title="${formatAbsoluteTime(weather.timestamp)}">
                     <i class="bi bi-clock"></i>
-                    <span>${formatRelativeTime(weather.timestamp)}</span>
+                    <span class="timestamp-relative">${formatRelativeTime(weather.timestamp)}</span>
                 </div>
             ` : ''}
         `;
@@ -754,7 +782,9 @@ async function loadRouteStatus() {
 
         const esc = window.escapeHtml;
         function routeStatusRow(route) {
-            const score = route.condition_score || 75;
+            // `??`, not `||`: a condition score of 0 is the worst rating,
+            // not "missing", and must not render as "Good" (#675).
+            const score = route.condition_score ?? 75;
             const rating = scoreToRating(score);
             const colorClass = `route-status-icon-${rating}`;
             const icon = VERDICTS[rating].icon;
@@ -818,9 +848,7 @@ function longRideFitRating(favorability) {
 /** Wind speed in the user's preferred unit, matching window.formatDistance's convention. */
 function formatWindKph(kph) {
     if (kph == null) return null;
-    return window.getUnitSystem() === 'imperial'
-        ? `${Math.round(window.kmToMiles(kph))} mph`
-        : `${Math.round(kph)} km/h`;
+    return window.formatSpeed(kph, 0);
 }
 
 /**
@@ -886,7 +914,7 @@ async function loadLongRideRecommendation() {
         if (data.status === 'error' || days.length === 0) {
             container.innerHTML = window.renderEmptyState(
                 data.message || 'No long rides found in your history yet.',
-                'Rides between 30-100 miles show up here once logged.',
+                `Rides between ${window.formatDistance(window.milesToKm(30), 0)} and ${window.formatDistance(window.milesToKm(100), 0)} show up here once logged.`,
                 'bi-bicycle'
             );
             return;
@@ -947,9 +975,9 @@ async function loadHourlyForecast() {
             return `
                 <div class="hourly-cell ${highlightClass}">
                     <div class="hourly-time">${esc(h.time)}</div>
-                    <div class="hourly-temp ${tempClass}">${h.temp_f}°</div>
-                    <div class="hourly-wind ${windInfo.color}">
-                        <i class="bi bi-wind" aria-hidden="true"></i> ${h.wind_speed_mph}
+                    <div class="hourly-temp ${tempClass}">${Math.round(window.convertTempF(h.temp_f))}°</div>
+                    <div class="hourly-wind ${windInfo.color}" title="Wind (${window.getSpeedUnit()})">
+                        <i class="bi bi-wind" aria-hidden="true"></i> ${Math.round(window.convertSpeedMph(h.wind_speed_mph))}
                     </div>
                     ${h.precipitation_prob > 0
                         ? `<div class="hourly-precip ${precipColor}"><i class="bi bi-droplet" aria-hidden="true"></i> ${h.precipitation_prob}%</div>`
@@ -965,59 +993,80 @@ async function loadHourlyForecast() {
 }
 
 /**
+ * Snapshot what the rider has opened or picked on the dashboard, so a
+ * background refresh (which re-renders every card) can put it back (#675).
+ */
+function captureDashboardViewState() {
+    const selected = document.querySelector('.workout-option-card.active');
+    const routeStatusToggle = document.querySelector('.route-status-summary-toggle');
+    return {
+        openCollapses: Array.from(document.querySelectorAll('.collapse.show[id]')).map(el => el.id),
+        routeStatusOpen: !!routeStatusToggle && routeStatusToggle.getAttribute('aria-expanded') === 'true',
+        workoutOption: selected ? selected.dataset.option : null,
+    };
+}
+
+function restoreDashboardViewState(state) {
+    if (!state) return;
+    state.openCollapses.forEach(id => {
+        const el = document.getElementById(id);
+        if (!el || el.classList.contains('show')) return;
+        // Bootstrap's Collapse reads its open state from the `show` class,
+        // so setting it (and the triggers' aria) is enough for the next tap
+        // to close it again.
+        el.classList.add('show');
+        document.querySelectorAll(`[data-bs-target="#${id}"]`).forEach(trigger => {
+            trigger.classList.remove('collapsed');
+            trigger.setAttribute('aria-expanded', 'true');
+        });
+    });
+    if (state.routeStatusOpen) {
+        const toggle = document.querySelector('.route-status-summary-toggle');
+        if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+    }
+    if (state.workoutOption) {
+        const strip = document.getElementById('workout-strip');
+        const card = strip && strip.querySelector(`.workout-option-card[data-option="${state.workoutOption}"]`);
+        if (card) selectWorkoutOptionCard(strip, card);
+    }
+}
+
+/**
  * Initialize dashboard on page load (moved from inline <script> in
  * index.html so CSP script-src can drop 'unsafe-inline' — #475).
  */
 document.addEventListener('DOMContentLoaded', async () => {
     console.log('[OK] Dashboard initializing...');
 
-    // Load dashboard data
-    await loadDashboard();
-
     // Refresh every 5 minutes while the tab is visible. A background tab
     // skips the poll (it fans out to ~7 endpoints) and instead catches up
     // as soon as it's shown again if a refresh came due while hidden.
+    // A refresh never overlaps one still running (a slow endpoint plus a
+    // visibilitychange could fire two), and it re-opens whatever the rider
+    // had expanded instead of collapsing it under them (#675).
     const REFRESH_MS = 5 * 60 * 1000;
     let lastRefresh = Date.now();
+    let inFlight = null;
     const refresh = () => {
+        if (inFlight) return inFlight;
         lastRefresh = Date.now();
-        return loadDashboard();
+        const state = captureDashboardViewState();
+        inFlight = loadDashboard()
+            .then(() => restoreDashboardViewState(state))
+            .finally(() => { inFlight = null; });
+        return inFlight;
     };
+
+    // Load dashboard data
+    inFlight = loadDashboard().finally(() => { inFlight = null; });
+    await inFlight;
+
     setInterval(() => {
         if (!document.hidden) refresh();
     }, REFRESH_MS);
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden && Date.now() - lastRefresh >= REFRESH_MS) refresh();
     });
-
-    // “What's New” toast on first visit
-    (function showWhatsNew() {
-        var WHATS_NEW_KEY = 'rideOptimizer_whatsNew_v0.17.0';
-        if (localStorage.getItem(WHATS_NEW_KEY)) return;
-        localStorage.setItem(WHATS_NEW_KEY, '1');
-        var toastEl = document.createElement('div');
-        toastEl.className = 'toast show position-fixed bottom-0 end-0 m-3';
-        toastEl.setAttribute('role', 'alert');
-        toastEl.setAttribute('aria-live', 'polite');
-        toastEl.style.zIndex = '1090';
-        toastEl.style.maxWidth = '340px';
-        toastEl.innerHTML =
-            '<div class="toast-header">' +
-                '<i class="bi bi-stars text-primary me-2" aria-hidden="true"></i>' +
-                '<strong class="me-auto">What\'s New in v0.17.0</strong>' +
-                '<button type="button" class="btn-close" aria-label="Close"></button>' +
-            '</div>' +
-            '<div class="toast-body">' +
-                '<ul class="mb-0 ps-3 small">' +
-                    '<li>Fair Weather visual refresh — new cobalt &amp; coral color system</li>' +
-                    '<li>Mobile layout reordered: your commute decision leads, map and route status follow</li>' +
-                    '<li>Reports and Explore added to the mobile bottom navigation</li>' +
-                '</ul>' +
-            '</div>';
-        document.body.appendChild(toastEl);
-        toastEl.querySelector('.btn-close').addEventListener('click', function () { toastEl.remove(); });
-        setTimeout(function () { if (toastEl.parentNode) toastEl.remove(); }, 12000);
-    })();
 
     console.log('[OK] Dashboard initialized');
 });

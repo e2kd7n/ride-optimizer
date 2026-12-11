@@ -4,6 +4,23 @@
 
 const TRANSIT_COMFORT_THRESHOLD = 40; // below this → suggest transit
 
+// The forecast endpoints send °F and mph. Thresholds below stay in those
+// units; only what's shown is converted to the rider's setting (#672).
+/** A °F value as a rounded number in the user's unit, for "58°"-style cells. */
+function tempNum(f) {
+    return f == null ? '—' : Math.round(window.convertTempF(f));
+}
+
+/** A °F value as a full label, e.g. "58°F" / "14°C". */
+function tempLabel(f) {
+    return f == null ? '—' : window.formatTemperature(window.fahrenheitToCelsius(f), 0);
+}
+
+/** An mph value as a full label, e.g. "12 mph" / "19 km/h". */
+function windLabel(mph) {
+    return mph == null ? '—' : window.formatSpeed(window.mphToKmh(mph), 0);
+}
+
 function weatherIcon(precipProb, windMph) {
     if (precipProb >= 70) return 'bi-cloud-rain-heavy text-primary';
     if (precipProb >= 40) return 'bi-cloud-rain text-info';
@@ -39,13 +56,13 @@ function renderForecast(days) {
             <div class="forecast-day">${label}</div>
             <i class="bi ${icon} forecast-icon"></i>
             <div class="forecast-temps">
-                <span class="hi">${day.temp_max_f}°</span>
-                <span class="lo"> / ${day.temp_min_f}°</span>
+                <span class="hi">${tempNum(day.temp_max_f)}°</span>
+                <span class="lo"> / ${tempNum(day.temp_min_f)}°</span>
             </div>
             <div class="forecast-detail">
                 <i class="bi bi-droplet"></i> ${day.precip_prob}%
                 &nbsp;
-                <i class="bi bi-wind"></i> ${day.wind_mph} mph
+                <i class="bi bi-wind"></i> ${windLabel(day.wind_mph)}
             </div>
             <span class="comfort-pill ${day.cycling_favorability}">
                 ${favorabilityLabel(day.cycling_favorability)}
@@ -67,11 +84,11 @@ function renderTodayGlance(today) {
         </div>
         <div class="window-metric mb-0">
             <i class="bi bi-thermometer-half"></i>
-            <span>${today.temp_max_f}° / ${today.temp_min_f}°F</span>
+            <span>${tempNum(today.temp_max_f)}° / ${tempLabel(today.temp_min_f)}</span>
         </div>
         <div class="window-metric mb-0">
             <i class="bi bi-wind"></i>
-            <span>${today.wind_mph} mph ${today.wind_direction || ''}</span>
+            <span>${windLabel(today.wind_mph)} ${today.wind_direction || ''}</span>
         </div>
         <div class="window-metric mb-0">
             <i class="bi bi-droplet"></i>
@@ -92,7 +109,7 @@ function maybeShowTransitAlert(today) {
 
     const parts = [];
     if (today.precip_prob >= 50) parts.push(`${today.precip_prob}% chance of rain`);
-    if (today.wind_mph >= 20) parts.push(`${today.wind_mph} mph winds`);
+    if (today.wind_mph >= 20) parts.push(`${windLabel(today.wind_mph)} winds`);
     if (parts.length === 0) parts.push('conditions are unfavorable for cycling');
 
     reason.textContent = `Today's forecast shows ${parts.join(' and ')}.`;
@@ -136,8 +153,9 @@ function formatWindowHourBreakdown(hours, optimalDeparture) {
     const MAX_HOURS = 4;
     const parts = hours.slice(0, MAX_HOURS).map(h => {
         const label = formatHour12(parseInt(h.hour.split(':')[0], 10));
-        const gustSuffix = (h.wind_gust_mph - h.wind_mph >= 5) ? ` (g${h.wind_gust_mph})` : '';
-        const text = `${label} ${h.temp_f}°/${h.wind_mph}mph${gustSuffix}/${h.precip_prob}%`;
+        const gustSuffix = (h.wind_gust_mph - h.wind_mph >= 5) ? ` (g${Math.round(window.convertSpeedMph(h.wind_gust_mph))})` : '';
+        const speedUnit = window.getSpeedUnit();
+        const text = `${label} ${tempNum(h.temp_f)}°/${Math.round(window.convertSpeedMph(h.wind_mph))}${speedUnit}${gustSuffix}/${h.precip_prob}%`;
         return h.hour === optimalDeparture ? `<strong>${text}</strong>` : text;
     });
     if (hours.length > MAX_HOURS) parts.push(`+${hours.length - MAX_HOURS} more`);
@@ -157,7 +175,7 @@ function renderWindowMetrics(windowData, contentId) {
     el.innerHTML = `
         <div class="window-metric">
             <i class="bi bi-thermometer-half"></i>
-            <span>${windowData.avg_temp_f}°F avg</span>
+            <span>${tempLabel(windowData.avg_temp_f)} avg</span>
         </div>
         <div class="window-metric ${precipColor}">
             <i class="bi bi-droplet"></i>
@@ -165,7 +183,7 @@ function renderWindowMetrics(windowData, contentId) {
         </div>
         <div class="window-metric ${windColor}">
             <i class="bi bi-wind"></i>
-            <span>${windowData.avg_wind_mph} mph ${windowData.dominant_wind_direction || ''}</span>
+            <span>${windLabel(windowData.avg_wind_mph)} ${windowData.dominant_wind_direction || ''}</span>
         </div>
         ${windowData.optimal_departure ? `
         <div class="window-metric text-success mt-1">

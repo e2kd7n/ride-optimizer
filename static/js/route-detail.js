@@ -140,7 +140,12 @@
                     return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
                 });
 
-                const speedData = sortedRoutes.map(r => r.average_speed || 0);
+                // average_speed is km/h; chart it in the rider's unit (#672).
+                const imperial = window.getUnitSystem() === 'imperial';
+                const speedData = sortedRoutes.map(r => {
+                    const kmh = r.average_speed || 0;
+                    return imperial ? window.kmToMiles(kmh) : kmh;
+                });
                 const durationData = sortedRoutes.map(r => (r.duration || 0) / 60); // Convert to minutes
                 const heartrateData = sortedRoutes.map(r => r.average_heartrate || null);
                 const powerData = sortedRoutes.map(r => r.average_watts || null);
@@ -172,7 +177,7 @@
                         data: {
                             labels: labels,
                             datasets: [{
-                                label: 'Avg Speed (km/h)',
+                                label: `Avg Speed (${window.getSpeedUnit()})`,
                                 data: speedData,
                                 borderColor: '#0B6FA6',
                                 backgroundColor: 'rgba(11, 111, 166, 0.1)',

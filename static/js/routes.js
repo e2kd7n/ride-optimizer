@@ -963,7 +963,8 @@
 
         timestampEl.setAttribute('data-timestamp', timestamp);
         timestampEl.setAttribute('title', window.formatAbsoluteTime(timestamp));
-        timestampEl.innerHTML = `<i class="bi bi-clock"></i> Synced ${window.formatRelativeTime(timestamp)}`;
+        timestampEl.setAttribute('data-prefix', 'Synced');
+        timestampEl.innerHTML = `<i class="bi bi-clock"></i> Synced <span class="timestamp-relative">${window.escapeHtml(window.formatRelativeTime(timestamp))}</span>`;
     }
 
     function renderRoutes(routes) {

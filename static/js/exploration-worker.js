@@ -34,6 +34,7 @@
  *       (#491) — rider-drawn target area, a box or a polygon. When present,
  *       further restricts reachable tiles to those inside it, in addition to
  *       (not instead of) the reach radius derived from distanceKm.
+ *   - unitSystem: 'metric' | 'imperial' (#672) — units for the wind label
  *   - windDirectionDeg/windSpeedKph: number | null (#453) — current wind, if
  *       available. Used only as a tie-break between otherwise-equal-yield
  *       tour orientations (headwind out, tailwind back) for round trips with
@@ -108,6 +109,17 @@ function pointInArea(lat, lon, area) {
     return inside;
 }
 
+/**
+ * Wind speed in the rider's unit. The worker can't see common.js or
+ * localStorage, so explore.js passes `unitSystem` in with the job (#672);
+ * anything but 'metric' reads as imperial, the app-wide default.
+ */
+function formatWindSpeed(kph, unitSystem) {
+    return unitSystem === 'metric'
+        ? `${Math.round(kph)} km/h`
+        : `${Math.round(kph * 0.621371)} mph`;
+}
+
 /** Shortest distance in km from (lat, lon) to a [[lat, lon], ...] polyline,
  *  using a local equirectangular projection (fine at corridor scale). */
 function distanceToPolylineKm(lat, lon, coords) {
@@ -176,7 +188,7 @@ function scanGrid(coverageData, start, reachRadius, areaBounds, corridorConstrai
     return { zoom, unvisited, reachableTiles, buckets, visitedSet };
 }
 
-function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData, coverageDataSecondary, optimizeFor, corridorConstraint, areaBounds, windDirectionDeg, windSpeedKph, ptpEfficientKm, ptpWild, isPtpCorridor }) {
+function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData, coverageDataSecondary, optimizeFor, corridorConstraint, areaBounds, windDirectionDeg, windSpeedKph, unitSystem, ptpEfficientKm, ptpWild, isPtpCorridor }) {
     const isRoundTrip = routeType === 'round_trip' || !end;
     // Default to 'loop' for round trips when the caller doesn't specify —
     // matches the pre-#489 behaviour of drawing from whichever quadrant the
@@ -290,7 +302,7 @@ function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData
             if (reverseHeadwind > forwardHeadwind) selected.reverse();
             const chosenHeadwind = Math.max(forwardHeadwind, reverseHeadwind);
             if (chosenHeadwind > 0) {
-                windLabel = `↰ headwind out, tailwind back · ${Math.round(windSpeedKph)} km/h`;
+                windLabel = `↰ headwind out, tailwind back · ${formatWindSpeed(windSpeedKph, unitSystem)}`;
             }
         }
         // `tiles` rides along so Phase 2 (explore.js) knows what each
