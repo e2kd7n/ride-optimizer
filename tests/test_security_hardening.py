@@ -37,6 +37,43 @@ class TestWriteEnv:
         text = target.read_text(encoding='utf-8')
         assert text == '# comment\nA=xy\nB=2\nC=3\n'
 
+    @pytest.mark.parametrize('sep', [' ', ' ', '\x85', '\x0b', '\x0c', '\x1c', '\x1e'])
+    def test_unicode_line_breaks_cannot_inject_a_key(self, tmp_path, monkeypatch, sep):
+        """splitlines() (used to read the file back) splits on more than \\n/\\r
+        (security audit 2026-12-11)."""
+        from app.credentials import env_helpers
+        target = tmp_path / 'runtime_overrides.env'
+        monkeypatch.setattr(env_helpers, 'runtime_env_path', lambda: target)
+        env_helpers.write_env({'STRAVA_CLIENT_SECRET': f'secret{sep}INJECTED=1'})
+        parsed = env_helpers._parse_env_file(target)
+        assert 'INJECTED' not in parsed
+        assert parsed == {'STRAVA_CLIENT_SECRET': 'secretINJECTED=1'}
+
+
+@pytest.mark.unit
+def test_csp_restricts_base_uri_form_action_and_objects(client):
+    """default-src doesn't cover base-uri/form-action (security audit 2026-12-11)."""
+    csp = client.get('/healthz').headers['Content-Security-Policy']
+    assert "base-uri 'self'" in csp
+    assert "form-action 'self'" in csp
+    assert "object-src 'none'" in csp
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(__import__('os').name == 'nt', reason='POSIX permission bits')
+def test_existing_secret_key_file_is_tightened_to_owner_only(tmp_path, monkeypatch):
+    """A key written before the 0600 create stayed 0644 on the Pi."""
+    import os
+    from app import factory
+    monkeypatch.delenv('FLASK_SECRET_KEY', raising=False)
+    monkeypatch.chdir(tmp_path)
+    key = tmp_path / 'config' / 'secret_key'
+    key.parent.mkdir()
+    key.write_text('abc\n')
+    os.chmod(key, 0o644)
+    assert factory._load_or_create_secret_key() == 'abc'
+    assert key.stat().st_mode & 0o777 == 0o600
+
 
 @pytest.mark.unit
 class TestProxyFix:
