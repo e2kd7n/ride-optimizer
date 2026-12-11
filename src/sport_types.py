@@ -30,6 +30,44 @@ def activity_class(activity: Any) -> str:
     return 'other'
 
 
+# Speed sanity bounds for records and speed rankings (#624). Strava's cache
+# holds GPS glitches (one "ride" averaged 1,800 mph) and short manual entries
+# (6 mi in 60 s); nobody averages 45 mph on a bike, and under two minutes of
+# moving time an average speed is noise.
+MAX_PLAUSIBLE_AVG_SPEED_MS = 45 * 0.44704  # 45 mph
+MIN_PLAUSIBLE_MOVING_TIME_S = 120
+
+
+def has_plausible_speed(activity: Any) -> bool:
+    """Whether an activity's average speed is believable, whatever its sport.
+
+    False for a missing/zero speed, an average above 45 mph, or a moving time
+    under two minutes. A missing moving time is tolerated (old cache entries).
+    """
+    speed = getattr(activity, 'average_speed', None)
+    if not isinstance(speed, (int, float)) or speed <= 0 or speed > MAX_PLAUSIBLE_AVG_SPEED_MS:
+        return False
+    moving = getattr(activity, 'moving_time', None)
+    if isinstance(moving, (int, float)) and moving < MIN_PLAUSIBLE_MOVING_TIME_S:
+        return False
+    return True
+
+
+def is_plausible_speed_ride(activity: Any) -> bool:
+    """A cycling activity whose average speed can stand as a record (#624)."""
+    return activity_class(activity) == 'cycling' and has_plausible_speed(activity)
+
+
+def speed_rank_key(activity: Any) -> tuple:
+    """Sort key for "fastest first" rankings (#624); use with ``reverse=True``.
+
+    Plausible rides rank above other plausible-speed activities, which rank
+    above glitches; within a tier, faster first.
+    """
+    return (is_plausible_speed_ride(activity), has_plausible_speed(activity),
+            getattr(activity, 'average_speed', None) or 0)
+
+
 def garmin_sport_type(type_key: str) -> str:
     """Map a Garmin ``activityType.typeKey`` to a Strava sport type.
 

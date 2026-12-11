@@ -53,3 +53,53 @@ class TestComputeRecordsLinks:
     def test_missing_source_reported_as_strava(self):
         records = _compute_records([_FakeActivity(7)])
         assert records['longest_ride']['source'] == 'strava'
+
+
+def _speed_act(id, mph, sport='Ride', moving_time=3600):
+    a = _FakeActivity(id)
+    a.sport_type = a.type = sport
+    a.average_speed = mph * 0.44704
+    a.moving_time = moving_time
+    return a
+
+
+@pytest.mark.unit
+class TestFastestRecordPlausibility:
+    """#624: the Fastest record skips GPS glitches, short manual entries and non-rides."""
+
+    def test_glitches_and_non_rides_do_not_win(self):
+        acts = [
+            _speed_act(1, 18.0),
+            _speed_act(2, 22.5, sport='GravelRide'),
+            _speed_act(3, 1800.0),                      # GPS glitch
+            _speed_act(4, 30.0, sport='Swim'),          # non-ride
+            _speed_act(5, 360.0, moving_time=60),       # 6 mi in 60 s manual entry
+            _speed_act(6, 40.0, moving_time=90),        # under two minutes
+        ]
+        assert _compute_records(acts)['fastest_speed']['id'] == 2
+
+    def test_only_glitches_means_no_fastest_record(self):
+        records = _compute_records([_speed_act(1, 1800.0)])
+        assert 'fastest_speed' not in records
+        assert records['longest_ride']['id'] == 1
+
+    def test_non_cycling_pool_still_gets_a_plausible_record(self):
+        acts = [_speed_act(1, 7.0, sport='Run'), _speed_act(2, 95.0, sport='Run')]
+        assert _compute_records(acts)['fastest_speed']['id'] == 1
+
+    def test_missing_moving_time_is_tolerated(self):
+        a = _speed_act(1, 20.0)
+        a.moving_time = None
+        assert _compute_records([a, _speed_act(2, 1800.0)])['fastest_speed']['id'] == 1
+
+
+@pytest.mark.unit
+def test_summary_avg_speed_ignores_glitches():
+    from app.api.stats_bp import _compute_summary
+    acts = [_speed_act(1, 15.0), _speed_act(2, 17.0), _speed_act(3, 1800.0)]
+    for a in acts:
+        a.kudos_count = 0
+        a.average_heartrate = None
+    summary = _compute_summary(acts)
+    assert summary['avg_speed_mph'] == pytest.approx(16.0, abs=0.1)
+    assert summary['total_rides'] == 3

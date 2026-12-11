@@ -28,7 +28,7 @@ from app.api.stats_bp import (
     _ms_to_mph,
     _seconds_to_hours,
 )
-from src.sport_types import ACTIVITY_CLASSES, activity_class, sport_of
+from src.sport_types import ACTIVITY_CLASSES, activity_class, speed_rank_key, sport_of
 from src.pii_sanitizer import (
     sanitize_address,
     sanitize_coordinates,
@@ -48,7 +48,8 @@ _SORT_KEYS = {
     'date_asc': (lambda a: a['_start'], False),
     'distance_desc': (lambda a: a['_act'].distance or 0, True),
     'elevation_desc': (lambda a: a['_act'].total_elevation_gain or 0, True),
-    'speed_desc': (lambda a: a['_act'].average_speed or 0, True),
+    # Plausible rides first, GPS glitches / manual entries last (#624).
+    'speed_desc': (lambda a: speed_rank_key(a['_act']), True),
     'time_desc': (lambda a: a['_act'].moving_time or 0, True),
 }
 

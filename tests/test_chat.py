@@ -149,6 +149,25 @@ class TestChatTools:
         assert _run(tools, 'search_activities', {'sport_type': 'GravelRide'})['total_matches'] == 1
         assert _run(tools, 'search_activities', {'name_contains': 'SATURDAY'})['total_matches'] == 1
 
+    def test_speed_desc_skips_glitches_and_non_rides(self):
+        """#624: GPS glitches, short manual entries and swims don't top speed_desc."""
+        acts = [
+            _act(1, '2026-09-01T08:00:00', 20.0),                                  # 20 mph
+            _act(2, '2026-09-02T08:00:00', 1800.0, name='Glitch'),                 # 1,800 mph
+            _act(3, '2026-09-03T08:00:00', 6.0, hours=60 / 3600, name='Manual'),   # 60 s entry
+            _act(4, '2026-09-04T08:00:00', 30.0, sport='Swim', name='Swim'),
+            _act(5, '2026-09-05T08:00:00', 24.0, sport='GravelRide', name='Fast gravel'),
+        ]
+        t = ChatTools(lambda: acts, lambda: GEAR, lambda: _FakeLibrary())
+        out = _run(t, 'search_activities', {'sort_by': 'speed_desc', 'activity_class': 'all'})
+        names = [r['name'] for r in out['activities']]
+        assert names[0] == 'Fast gravel'
+        assert names.index('Swim') < names.index('Glitch')
+        assert set(names[-2:]) == {'Glitch', 'Manual'}
+        assert out['summary_of_matches']['avg_speed_mph'] < 45
+        totals = _run(t, 'get_totals', {'activity_class': 'all'})
+        assert totals['records']['fastest_speed']['name'] == 'Fast gravel'
+
     def test_search_limit_is_clamped(self, tools):
         out = _run(tools, 'search_activities', {'limit': 10_000})
         assert out['returned'] == len(ACTIVITIES)

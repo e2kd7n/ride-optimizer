@@ -19,7 +19,7 @@ from flask import Blueprint, current_app, jsonify, request
 from app.extensions import limiter
 from app.jobs.job_state import claim_job, job_started
 from src.secure_logger import SecureLogger
-from src.sport_types import ACTIVITY_CLASSES, activity_class
+from src.sport_types import ACTIVITY_CLASSES, activity_class, has_plausible_speed, speed_rank_key
 
 logger = SecureLogger(__name__)
 
@@ -206,7 +206,8 @@ def _compute_summary(activities):
     n = len(activities)
     hr_vals = [a.average_heartrate for a in activities if a.average_heartrate]
     kj_vals = [a.kilojoules for a in activities if a.kilojoules]
-    speed_vals = [a.average_speed for a in activities if a.average_speed]
+    # Averaged per activity, so one GPS glitch skews it: skip implausible speeds (#624).
+    speed_vals = [a.average_speed for a in activities if has_plausible_speed(a)]
     return {
         'total_rides': n,
         'total_distance_mi': round(_meters_to_miles(total_dist), 1),
@@ -246,18 +247,21 @@ def _compute_records(activities):
             'distance_mi': round(_meters_to_miles(a.distance), 1),
             'speed_mph': round(_ms_to_mph(a.average_speed), 1),
             'elevation_ft': round(_meters_to_feet(a.total_elevation_gain)),
-            'time_h': round(_seconds_to_hours(a.moving_time), 1),
+            'time_h': round(_seconds_to_hours(a.moving_time or 0), 1),
         }
 
     longest = max(activities, key=lambda a: a.distance)
     highest_elev = max(activities, key=lambda a: a.total_elevation_gain)
-    fastest = max(activities, key=lambda a: a.average_speed)
+    # Not a plain max: GPS glitches and short manual entries average hundreds of
+    # mph, and a swim shouldn't beat the rides. Rides first, glitches never (#624).
+    fastest = max((a for a in activities if has_plausible_speed(a)), key=speed_rank_key, default=None)
     most_kj = max((a for a in activities if a.kilojoules), key=lambda a: a.kilojoules, default=None)
     records = {
         'longest_ride': _fmt(longest),
         'most_elevation': _fmt(highest_elev),
-        'fastest_speed': _fmt(fastest),
     }
+    if fastest:
+        records['fastest_speed'] = _fmt(fastest)
     if most_kj:
         records['most_kilojoules'] = {**_fmt(most_kj), 'kilojoules': round(most_kj.kilojoules)}
     return records
