@@ -75,13 +75,14 @@ function ptpEfficientKmCacheKey(startPos, endPos) {
     return `${startPos.lat.toFixed(5)},${startPos.lng.toFixed(5)}|${endPos.lat.toFixed(5)},${endPos.lng.toFixed(5)}`;
 }
 
-// Area drawing: null (off) | 'rect' (click-drag a box) | 'polygon' (click
+// Area drawing: null (off) | 'rect' (press-drag a box) | 'polygon' (click
 // corners). `isDrawingArea` mirrors `drawAreaMode !== null`.
 let isDrawingArea = false;
 let drawAreaMode = null;
 let drawAreaLayer = null;      // the finished (or in-progress) area shape
 let _drawStartLatLng = null;   // rect: where the drag started
-let _skipNextMapClick = false;
+let _rectPointerId = null;     // rect: the pointer drawing the box (#674)
+let _suppressMapClickUntil = 0; // ms timestamp: ignore the click a draw-drag ends in
 let _polyPts = [];             // polygon: corners placed so far (L.LatLng)
 let _polyPreview = null;       // polygon: dashed line from last corner to cursor
 let _polyVertices = null;      // polygon: corner markers (first one closes)
@@ -344,7 +345,7 @@ function targetDistancePhrase(targetKm) {
 
 function initMap() {
     map = L.map('explore-map').setView([39.83, -98.58], 5);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
         maxZoom: 18,
     }).addTo(map);
@@ -367,35 +368,17 @@ function initMap() {
     // toggled on; otherwise these are no-ops and the map behaves as before
     // (pan/click-to-set-start).
     //
-    // Rectangle: click and drag.
-    map.on('mousedown', (e) => {
-        if (drawAreaMode !== 'rect') return;
-        _drawStartLatLng = e.latlng;
-        removeAreaLayer();
-        drawAreaLayer = L.rectangle(L.latLngBounds(e.latlng, e.latlng), AREA_STYLE).addTo(map);
-    });
+    // Rectangle: press and drag — pointer events (#674), so a finger draws
+    // the box exactly like a mouse does. The old mousedown/move/up handlers
+    // never fired for a touch drag, and with map dragging disabled the map
+    // just sat there frozen.
+    const container = map.getContainer();
+    container.addEventListener('pointerdown', onRectPointerDown);
+    container.addEventListener('pointermove', onRectPointerMove);
+    container.addEventListener('pointerup', onRectPointerUp);
+    container.addEventListener('pointercancel', onRectPointerCancel);
     map.on('mousemove', (e) => {
-        if (drawAreaMode === 'polygon') { updatePolygonPreview(e.latlng); return; }
-        if (drawAreaMode !== 'rect' || !_drawStartLatLng || !drawAreaLayer) return;
-        drawAreaLayer.setBounds(L.latLngBounds(_drawStartLatLng, e.latlng));
-    });
-    map.on('mouseup', (e) => {
-        if (drawAreaMode !== 'rect' || !_drawStartLatLng) return;
-        const drawnBounds = L.latLngBounds(_drawStartLatLng, e.latlng);
-        _drawStartLatLng = null;
-        _skipNextMapClick = true; // the browser fires 'click' right after this mouseup
-
-        if (!drawnBounds.isValid() || drawnBounds.getNorthEast().equals(drawnBounds.getSouthWest())) {
-            // Degenerate rectangle (no drag distance) — treat as a cancel.
-            removeAreaLayer();
-            restoreSelectedAreaLayer();
-        } else {
-            setSelectedArea([
-                drawnBounds.getSouth(), drawnBounds.getWest(),
-                drawnBounds.getNorth(), drawnBounds.getEast(),
-            ]);
-        }
-        setDrawAreaMode(null);
+        if (drawAreaMode === 'polygon') updatePolygonPreview(e.latlng);
     });
     // Polygon: each click adds a corner; clicking the first corner,
     // double-clicking, or pressing Enter closes it.
@@ -406,7 +389,9 @@ function initMap() {
     });
 
     map.on('click', (e) => {
-        if (_skipNextMapClick) { _skipNextMapClick = false; return; }
+        // A mouse drag that drew a rectangle ends in a 'click' — swallow it
+        // rather than dropping a start pin where the drag ended.
+        if (Date.now() < _suppressMapClickUntil) { _suppressMapClickUntil = 0; return; }
         if (drawAreaMode === 'polygon') { addPolygonPoint(e.latlng); return; }
         if (isDrawingArea) return;
         clearHighlight();
@@ -431,21 +416,28 @@ function initMap() {
 }
 
 /** Enter area-draw mode `mode` ('rect' | 'polygon'), or leave it (null) (#491).
- *  Rectangle mode disables map panning so a click-drag draws a box instead
- *  of moving the map; polygon mode keeps panning (corners are clicks) but
- *  turns off double-click zoom, since double-click closes the polygon. */
+ *  Rectangle mode disables map panning so a press-drag draws a box instead
+ *  of moving the map, and sets `touch-action: none` on the map so a finger
+ *  drag reaches the pointer handlers instead of scrolling the page (Leaflet
+ *  drops its own touch-action class along with dragging) (#674). Polygon
+ *  mode keeps panning (corners are clicks) but turns off double-click zoom,
+ *  since double-click closes the polygon. Leaving either mode (null) always
+ *  restores dragging, double-click zoom and the default touch-action. */
 function setDrawAreaMode(mode) {
     drawAreaMode = mode;
     isDrawingArea = mode !== null;
+    if (mode !== 'rect') releaseRectPointer();
     document.getElementById('draw-area-btn').classList.toggle('active', mode === 'rect');
     document.getElementById('draw-polygon-btn').classList.toggle('active', mode === 'polygon');
     map.dragging[mode === 'rect' ? 'disable' : 'enable']();
     map.doubleClickZoom[mode === 'polygon' ? 'disable' : 'enable']();
-    map.getContainer().style.cursor = mode ? 'crosshair' : '';
+    const container = map.getContainer();
+    container.style.cursor = mode ? 'crosshair' : '';
+    container.style.touchAction = mode === 'rect' ? 'none' : '';
     if (mode !== 'polygon') resetPolygonDraft();
     const status = document.getElementById('area-status');
     if (mode === 'rect') {
-        status.textContent = 'Click and drag on the map to draw an area…';
+        status.textContent = 'Drag on the map to draw an area (Esc cancels)…';
     } else if (mode === 'polygon') {
         status.textContent = 'Click to add corners — click the first corner or double-click to finish (Esc cancels)…';
     } else {
@@ -471,6 +463,78 @@ function cancelAreaDrawing() {
         restoreSelectedAreaLayer();
     }
     setDrawAreaMode(null);
+}
+
+// ── Rectangle drawing via pointer events (#674) ──────────────────
+
+/** Let go of the pointer drawing the rectangle, if any. */
+function releaseRectPointer() {
+    if (_rectPointerId === null) return;
+    const container = map.getContainer();
+    try {
+        if (container.hasPointerCapture && container.hasPointerCapture(_rectPointerId)) {
+            container.releasePointerCapture(_rectPointerId);
+        }
+    } catch (_) { /* pointer already gone */ }
+    _rectPointerId = null;
+}
+
+function onRectPointerDown(e) {
+    if (drawAreaMode !== 'rect' || _rectPointerId !== null) return;
+    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    // Zoom buttons, attribution etc. keep working while in draw mode.
+    if (e.target && e.target.closest && e.target.closest('.leaflet-control')) return;
+    e.preventDefault();
+    _rectPointerId = e.pointerId;
+    try { map.getContainer().setPointerCapture(e.pointerId); } catch (_) { /* best effort */ }
+    _drawStartLatLng = map.mouseEventToLatLng(e);
+    removeAreaLayer();
+    drawAreaLayer = L.rectangle(L.latLngBounds(_drawStartLatLng, _drawStartLatLng), AREA_STYLE).addTo(map);
+}
+
+function onRectPointerMove(e) {
+    if (drawAreaMode !== 'rect' || e.pointerId !== _rectPointerId) return;
+    if (!_drawStartLatLng || !drawAreaLayer) return;
+    e.preventDefault();
+    drawAreaLayer.setBounds(L.latLngBounds(_drawStartLatLng, map.mouseEventToLatLng(e)));
+}
+
+function onRectPointerUp(e) {
+    if (drawAreaMode !== 'rect' || e.pointerId !== _rectPointerId) return;
+    const start = _drawStartLatLng;
+    _drawStartLatLng = null;
+    // A mouse/pen drag is followed by a 'click' on the map; don't let it drop a pin.
+    _suppressMapClickUntil = Date.now() + 500;
+    try {
+        const drawnBounds = start ? L.latLngBounds(start, map.mouseEventToLatLng(e)) : null;
+        if (!drawnBounds || !drawnBounds.isValid()
+            || drawnBounds.getNorthEast().equals(drawnBounds.getSouthWest())) {
+            // Degenerate rectangle (no drag distance) — treat as a cancel.
+            removeAreaLayer();
+            restoreSelectedAreaLayer();
+        } else {
+            setSelectedArea([
+                drawnBounds.getSouth(), drawnBounds.getWest(),
+                drawnBounds.getNorth(), drawnBounds.getEast(),
+            ]);
+        }
+    } finally {
+        // Always leave draw mode — restores map dragging and touch-action
+        // even if something above threw.
+        setDrawAreaMode(null);
+    }
+}
+
+/** The browser took the pointer (e.g. a system gesture): drop the half-drawn
+ *  box but stay in rectangle mode so the rider can simply try again. */
+function onRectPointerCancel(e) {
+    if (e.pointerId !== _rectPointerId) return;
+    _rectPointerId = null;
+    if (_drawStartLatLng) {
+        _drawStartLatLng = null;
+        removeAreaLayer();
+        restoreSelectedAreaLayer();
+    }
 }
 
 function removeAreaLayer() {
@@ -2440,8 +2504,10 @@ function displace(lat, lon, distKm, bearingDeg) {
 }
 
 // Phase 2 tuning. Every ORS call counts against /api/exploration/route's
-// rate limit (20/min) and the ORS daily quota, and plotRoadRoute runs two
-// variants in parallel, so each stage gets a small fixed number of calls.
+// rate limit (20/min) and the ORS daily quota, so each stage gets a small
+// fixed number of calls, and one plot as a whole is capped at
+// MAX_ROUTE_CALLS (#675): with every stage at its worst case a single plot
+// could otherwise blow through the per-minute limit on its own.
 const REFINE_TOLERANCE = 0.15;      // ±15% counts as "on target" in match mode
 const CAP_SLACK = 0.05;             // cap mode: allow 5% over the cap before trimming
 const MAX_TRIM_CALLS = 3;           // cap mode: re-routes spent dropping waypoints
@@ -2456,6 +2522,10 @@ const RETRACE_MAX_FRACTION = 0.15;  // above this share of retraced road, try to
 const MAX_RETRACE_FIXES = 1;
 const MAX_PRUNE_ROUNDS = 3;         // wasted-spur prune re-route rounds
 const PRUNE_TROUBLE_KM = 0.4;       // a failed cut batch retries without cuts this close to a lost tile
+const MAX_ROUTE_CALLS = 16;         // ORS calls one plot may make in total (#675)
+// Calls held back for the cluster sweep (stage 5, a hard rule): the optional
+// pre-sweep improvements (stages 2-4) are skipped rather than eat into this.
+const SWEEP_CALL_RESERVE = 6;
 
 /**
  * Road-route a Phase-1 waypoint list and improve it. Returns
@@ -2483,13 +2553,18 @@ const PRUNE_TROUBLE_KM = 0.4;       // a failed cut batch retries without cuts t
  *     shape): if too much of the route rides the same road twice, drop the
  *     waypoint at the tip of the worst spur and keep the result if it's
  *     cleaner without costing much tiles-per-km.
+ *
+ * The whole run makes at most `opts.callBudget` (default MAX_ROUTE_CALLS)
+ * router calls. Stages 2-4 only run while SWEEP_CALL_RESERVE calls are left
+ * for the sweep; when the budget runs out the best route so far is returned
+ * with stats.budgetLimited set, so the card can say refinement stopped early.
  */
 async function refineRoute(baseWaypoints, opts) {
     const R = window.ExploreRefine;
     const {
         targetKm, mode = 'cap', surfacePref, candidates: candidateList = [], dirBearing = 45,
         roadFilters = {}, fenceBounds = null, areaBounds = null, baseMeta = null, grids = [],
-        allowRetrace = false,
+        allowRetrace = false, callBudget = MAX_ROUTE_CALLS,
     } = opts;
 
     let waypoints = baseWaypoints.map(w => [...w]); // deep copy
@@ -2499,6 +2574,7 @@ async function refineRoute(baseWaypoints, opts) {
     const stats = {
         calls: 0, trimmed: 0, pickupsAdded: 0, uselessDropped: 0, retraceFixed: false, retraceFraction: null,
         sweepAdded: 0, sweepUnreachable: 0, sweepRemaining: 0, sweepCapped: false, sweepOverBudget: false, spursPruned: 0, finalPickupsAdded: 0, rowPickups: 0,
+        budgetLimited: false,
     };
 
     // Build OSRM exclude list from road filter checkboxes (#411).
@@ -2509,7 +2585,13 @@ async function refineRoute(baseWaypoints, opts) {
     // The specific reason a call failed, so callers can tell "ORS isn't
     // configured" apart from "rate limited" or "no routable path".
     class RouteError extends Error {}
+    // The per-plot call budget ran out: keep the best route so far.
+    class BudgetError extends RouteError {}
     const routeOnce = async (wps) => {
+        if (stats.calls >= callBudget) {
+            stats.budgetLimited = true;
+            throw new BudgetError('Routing budget reached');
+        }
         stats.calls++;
         let res;
         try {
@@ -2526,6 +2608,21 @@ async function refineRoute(baseWaypoints, opts) {
         return res;
     };
     const tilesOf = (res) => (grids.length ? R.countNewTiles(res.coordinates, grids) : 0);
+    // Optional pre-sweep stages may spend `n` more calls only if that still
+    // leaves the sweep its reserve.
+    const canSpendOptional = (n = 1) => {
+        if (stats.calls + n <= callBudget - SWEEP_CALL_RESERVE) return true;
+        stats.budgetLimited = true;
+        return false;
+    };
+    // Cluster tiles found unreachable by the sweep (stage 5).
+    const unreachable = new Set();
+    const sweeps = grids.length > 0 && mode !== 'direct';
+    const finishSweepStats = () => {
+        if (!sweeps || !result) return;
+        stats.sweepUnreachable = unreachable.size;
+        stats.sweepRemaining = R.clusterSweepTargets(result.coordinates, grids, { bounds: areaBounds, exclude: unreachable }).length;
+    };
 
     let result;
     try {
@@ -2609,7 +2706,7 @@ async function refineRoute(baseWaypoints, opts) {
             // Try all chosen pickups; if that overshoots the cap, retry once
             // with the better half.
             for (const subset of [chosen, chosen.slice(0, Math.floor(chosen.length / 2))]) {
-                if (subset.length === 0) break;
+                if (subset.length === 0 || !canSpendOptional()) break;
                 const ins = R.insertPickups(result.coordinates, waypoints, meta, subset);
                 const trial = await routeOnce(ins.waypoints);
                 if (trial.distance_km <= ceilingKm && tilesOf(trial) > tilesOf(result)) {
@@ -2630,7 +2727,7 @@ async function refineRoute(baseWaypoints, opts) {
         // and loses at most one tile (span attribution is approximate).
         if (grids.length) {
             const useless = R.uselessStops(result.coordinates, waypoints, grids);
-            if (useless.length > 0) {
+            if (useless.length > 0 && canSpendOptional()) {
                 const drop = new Set(useless);
                 const trialWps = waypoints.filter((_, i) => !drop.has(i));
                 const trialMeta = meta.filter((_, i) => !drop.has(i + 1));
@@ -2650,6 +2747,7 @@ async function refineRoute(baseWaypoints, opts) {
         if (!allowRetrace) {
             for (let i = 0; i < MAX_RETRACE_FIXES; i++) {
                 if (retrace.fraction <= RETRACE_MAX_FRACTION || retrace.worstWaypoint === -1) break;
+                if (!canSpendOptional()) break;
                 const w = retrace.worstWaypoint;
                 const trialWps = [...waypoints.slice(0, w), ...waypoints.slice(w + 1)];
                 const trial = await routeOnce(trialWps);
@@ -2680,9 +2778,8 @@ async function refineRoute(baseWaypoints, opts) {
         // re-routes with the targets added and re-checks the real road route;
         // a tile still unclaimed after two attempts has no road the router
         // can reach and is reported as unreachable.
-        if (grids.length && mode !== 'direct') {
+        if (sweeps) {
             const attempts = new Map();
-            const unreachable = new Set();
             const targetsNow = () => R.clusterSweepTargets(result.coordinates, grids, { bounds: areaBounds, exclude: unreachable });
             const budgetKm = targetKm * SWEEP_BUDGET;
             for (let round = 0; round < MAX_SWEEP_ROUNDS; round++) {
@@ -2831,14 +2928,16 @@ async function refineRoute(baseWaypoints, opts) {
             // A pickup whose snap lands on a dead end outside its tile is a
             // fresh pigtail; one more cut pass cleans those up.
             if (stats.finalPickupsAdded > 0) await prunePigtails(1);
-            stats.sweepUnreachable = unreachable.size;
-            stats.sweepRemaining = targetsNow().length;
+            finishSweepStats();
         }
     } catch (err) {
         if (err instanceof RouteError) {
-            // A later-stage improvement call failing shouldn't throw away a
-            // good route we already have.
-            if (result) return { route: result, message: null, stats };
+            // A later-stage improvement call failing (or the call budget
+            // running out) shouldn't throw away a good route we already have.
+            if (result) {
+                finishSweepStats();
+                return { route: result, message: null, stats };
+            }
             return { route: null, message: err.message, stats };
         }
         throw err;
@@ -3027,44 +3126,33 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
 
     // #540 — a not-wild point-to-point request (target close to the
     // efficient origin->destination distance) shouldn't be forced to hit
-    // the requested distance with padding detours; skip the short/long
-    // split entirely and accept whatever the base waypoints route to.
+    // the requested distance with padding detours; accept whatever the base
+    // waypoints route to.
     const ptpWild = !isPtp || _ptpEfficientKm == null || targetDistanceKm > _ptpEfficientKm * PTP_WILD_MULTIPLIER;
     const skipExpansion = isPtp && !ptpWild;
 
-    let shortOutcome, longOutcome;
-    if (skipExpansion) {
-        infoEl.textContent = 'Routing efficient point-to-point route…';
-        shortOutcome = { route: null, message: null };
-        longOutcome = await refineRoute(baseWaypoints, { ...commonOpts, targetKm: targetDistanceKm, mode: 'direct' });
-    } else {
-        // One route. There used to be a short (−15%) and long (+15%) variant,
-        // but the cluster sweep (refineRoute stage 5) overrides the distance
-        // cap — both variants converged on the same swept route while
-        // doubling ORS calls. Round trips treat the target as a ceiling for
-        // the Phase-1 stops ('cap'); a wild point-to-point aims for it ('match').
-        const mode = isPtp ? 'match' : 'cap';
-        infoEl.textContent = 'Routing and sweeping nearby clusters…';
-        shortOutcome = { route: null, message: null };
-        longOutcome = await refineRoute(baseWaypoints, { ...commonOpts, targetKm: targetDistanceKm, mode });
-    }
+    // One route per direction. (There used to be a short −15% / long +15%
+    // pair, but the cluster sweep overrides the distance cap, so both
+    // converged on the same swept route while doubling ORS calls.) Round
+    // trips treat the target as a ceiling for the Phase-1 stops ('cap'); a
+    // wild point-to-point aims for it ('match').
+    const mode = skipExpansion ? 'direct' : (isPtp ? 'match' : 'cap');
+    infoEl.textContent = skipExpansion ? 'Routing efficient point-to-point route…' : 'Routing and sweeping nearby clusters…';
+    const outcome = await refineRoute(baseWaypoints, { ...commonOpts, targetKm: targetDistanceKm, mode });
     if (runId !== _runSeq) return; // regenerated meanwhile: don't draw into the new run
-    const shortResult = shortOutcome.route;
-    const longResult = longOutcome.route;
-    const sweepStats = longOutcome.stats || {};
-    const singleRoute = true;
+    const routeResult = outcome.route;
+    const sweepStats = outcome.stats || {};
 
-    if (!shortResult && !longResult) {
+    if (!routeResult) {
         // Prefer the backend's specific reason (e.g. "Road routing is not
         // configured (ORS_API_KEY missing)", a rate-limit message, or "no
         // routable path near waypoints") over a generic "unavailable" —
         // that generic message previously showed even when ORS was
         // correctly configured but a different request-specific error
         // occurred, misleading users into thinking it wasn't set up.
-        const backendMsg = shortOutcome.message || longOutcome.message;
         const errMsg = roadFilters.noMotorways || roadFilters.noUnpaved
             ? 'No route found with current road filters — try relaxing exclusions'
-            : (backendMsg || 'Road routing unavailable');
+            : (outcome.message || 'Road routing unavailable');
         if (typeof showToast === 'function') showToast(errMsg, 'warning');
         infoEl.textContent = errMsg;
         plotBtn.disabled = false;
@@ -3082,65 +3170,40 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
         delete _phase2Polylines[direction];
     }
 
-    // Render each variant on the map and build badge rows. Short and long
-    // reuse the direction's tonal pair (base/light, #409) so the two variants
-    // read as visually distinct lines instead of only differing by opacity,
-    // which was too subtle to tell apart on the map.
+    // Render the route in the direction's base colour (#409).
     const palette = _paletteFor(direction);
-    let badgeRows = '';
-
-    function renderVariant(result, label, variantColor, opacity) {
-        if (!result) return null;
-        const latlngs = result.coordinates.map(([lat, lon]) => [lat, lon]);
-        const line = L.polyline(latlngs, { color: variantColor, weight: 4, opacity });
-        const distLabel = window.formatDistance ? window.formatDistance(result.distance_km, 1) : `${result.distance_km} km`;
-        line.bindPopup(`${DIRECTION_LABELS[direction]} ${label} — ${distLabel}, ${result.duration_min} min`);
-        line.on('click', (e) => { L.DomEvent.stopPropagation(e); highlightRoute(direction); });
-        routeLayer.addLayer(line);
-        addArrows(latlngs, variantColor);
-        return { line, result, distLabel };
-    }
-
-    const short = renderVariant(shortResult, '(−)', palette.light, 0.9);
-    // #540: skipExpansion means longResult is the direct efficient route, not
-    // the "long" half of a short/long pair — don't label it like one.
-    const long  = renderVariant(longResult,  skipExpansion ? 'Direct' : (singleRoute ? '' : '(+)'), palette.base,  1.0);
-
-    // Track both variants so highlight/dim and cleanup affect the whole
-    // direction, not just whichever was stored last.
-    _phase2Polylines[direction] = [short, long].filter(Boolean).map(v => v.line);
+    const latlngs = routeResult.coordinates.map(([lat, lon]) => [lat, lon]);
+    const routeLine = L.polyline(latlngs, { color: palette.base, weight: 4, opacity: 1.0 });
+    const distLabel = window.formatDistance ? window.formatDistance(routeResult.distance_km, 1) : `${routeResult.distance_km} km`;
+    // #540: skipExpansion means this is the direct efficient route.
+    routeLine.bindPopup(`${DIRECTION_LABELS[direction]}${skipExpansion ? ' Direct' : ''} — ${distLabel}, ${routeResult.duration_min} min`);
+    routeLine.on('click', (e) => { L.DomEvent.stopPropagation(e); highlightRoute(direction); });
+    routeLayer.addLayer(routeLine);
+    addArrows(latlngs, palette.base);
+    _phase2Polylines[direction] = [routeLine];
 
     // #493 — the Phase-1 green highlight is only a speculative claim (a
     // straight-line "corner" the router was aimed at). The real road route
     // can snap away from that corner entirely, or pick up a detour added
     // purely to hit the distance target (refineRoute), so checking only the
     // planned corners under-reports what the route actually claims. Derive
-    // new tiles straight from each variant's real road-route coordinates.
-    const [shortClaimed, longClaimed] = await Promise.all([
-        short ? findNewTilesForRoute(shortResult.coordinates) : Promise.resolve(null),
-        long  ? findNewTilesForRoute(longResult.coordinates)  : Promise.resolve(null),
-    ]);
+    // new tiles straight from the real road-route coordinates.
+    const claimed = await findNewTilesForRoute(routeResult.coordinates);
     if (runId !== _runSeq) return;
-    const verified = shortClaimed !== null || longClaimed !== null;
+    const verified = claimed !== null;
 
-    // Union of tiles either exportable variant genuinely reaches — replaces
-    // the Phase-1 highlight for this direction with ground truth.
-    const unionMap = new Map();
-    for (const list of [shortClaimed, longClaimed]) {
-        for (const t of list || []) unionMap.set(`${t.zoom}:${t.x},${t.y}`, t);
-    }
+    // Replace the Phase-1 highlight for this direction with ground truth.
     if (verified) {
         const byZoom = new Map();
-        for (const t of unionMap.values()) {
+        for (const t of claimed) {
             if (!byZoom.has(t.zoom)) byZoom.set(t.zoom, []);
             byZoom.get(t.zoom).push({ x: t.x, y: t.y });
         }
         renderNewTiles([...byZoom.entries()].map(([zoom, tiles]) => ({ zoom, tiles })), direction, 'claimed');
     }
 
-    function variantRow(v, label, suffix, claimed) {
-        if (!v) return '';
-        const sb = v.result.surface_breakdown || {};
+    function routeRow() {
+        const sb = routeResult.surface_breakdown || {};
         const surfText = (sb.paved_pct != null)
             ? `${sb.paved_pct}% paved · ${sb.unpaved_pct}% unpaved · ${sb.unknown_pct}% unknown`
             : '';
@@ -3148,22 +3211,22 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
         // #452: distinguish a route that efficiently covers new tiles both
         // ways from one where ORS genuinely found no alternate road for the
         // return leg — both look identical on the map/card otherwise.
-        const outAndBackBadge = v.result.is_out_and_back
+        const outAndBackBadge = routeResult.is_out_and_back
             ? '<span class="badge bg-secondary-subtle text-secondary-emphasis" title="No alternate road found nearby for the return leg">Out-and-back</span>'
             : '';
         // #540: when skipExpansion fired, this result is the efficient direct
-        // route, not a distance-matched variant — flag the mismatch instead
-        // of silently showing a distance that doesn't match the target.
+        // route, not a distance-matched one — flag the mismatch instead of
+        // silently showing a distance that doesn't match the target.
         const directBadge = skipExpansion
-            ? `<span class="badge bg-secondary-subtle text-secondary-emphasis" title="Origin and destination are already ${v.distLabel} apart by road — showing the efficient route instead of padding to ${targetDistancePhrase(targetDistanceKm)}.">Direct route</span>`
+            ? `<span class="badge bg-secondary-subtle text-secondary-emphasis" title="Origin and destination are already ${distLabel} apart by road — showing the efficient route instead of padding to ${targetDistancePhrase(targetDistanceKm)}.">Direct route</span>`
             : '';
         // Round trips no longer pad to the target: say so when the efficient
         // route is well under it, rather than leaving the rider guessing.
-        const underTargetBadge = (!isPtp && v.result.distance_km < targetDistanceKm * 0.85)
+        const underTargetBadge = (!isPtp && routeResult.distance_km < targetDistanceKm * 0.85)
             ? `<span class="badge bg-secondary-subtle text-secondary-emphasis" title="No more unclaimed tiles in range were worth the extra distance — this is the efficient version, not padded to ${targetDistancePhrase(targetDistanceKm)}.">Under target</span>`
             : '';
-        const outsideFrac = areaBounds ? window.ExploreRefine.fractionOutsideBounds(v.result.coordinates, areaBounds) : 0;
-        const outsideBadge = (areaBounds && (outsideFrac > 0.02 || v.result.bounds_enforced === false))
+        const outsideFrac = areaBounds ? window.ExploreRefine.fractionOutsideBounds(routeResult.coordinates, areaBounds) : 0;
+        const outsideBadge = (areaBounds && (outsideFrac > 0.02 || routeResult.bounds_enforced === false))
             ? `<span class="badge bg-warning-subtle text-warning-emphasis" title="${fenceBounds ? 'The road router could not keep this route fully inside the drawn area.' : 'The start or end point is outside the drawn area, so the route has to leave it.'}">Leaves area</span>`
             : '';
         // Cluster sweep outcome (refineRoute stage 5).
@@ -3179,22 +3242,28 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
                 ? `Sweeping the rest would take the route more than 25% past ${targetDistancePhrase(targetDistanceKm)}. Raise the distance to sweep them.`
                 : sweepStats.sweepCapped
                     ? 'Hit the route waypoint limit before every touched cluster could be swept.'
-                    : 'Some cluster tiles next to the route are still unclaimed after re-routing.';
+                    : sweepStats.budgetLimited
+                        ? 'The road-routing budget for one plot ran out before every touched cluster could be swept.'
+                        : 'Some cluster tiles next to the route are still unclaimed after re-routing.';
             sweepBadges.push(`<span class="badge bg-warning-subtle text-warning-emphasis" title="${why}">${sweepStats.sweepRemaining} cluster tiles left</span>`);
         }
-        const dataKey = `${direction}-${suffix}`;
+        // #675: refinement stopped early to stay within the per-plot ORS
+        // call budget (the endpoint allows 20 calls a minute).
+        const budgetBadge = sweepStats.budgetLimited
+            ? `<span class="badge bg-secondary-subtle text-secondary-emphasis" title="Refinement stopped after ${sweepStats.calls} road-routing calls to stay under the routing service's rate limit, so this route may be a little less polished.">Routing budget reached</span>`
+            : '';
         return `
             <div class="d-flex align-items-center gap-2 flex-wrap mt-4px">
-                <span class="text-muted small">${label} ${v.distLabel} · ${v.result.duration_min} min
+                <span class="text-muted small">Route: ${distLabel} · ${routeResult.duration_min} min
                     ${surfText ? `· ${surfText}` : ''} ${tilesText}</span>
                 ${outAndBackBadge}
                 ${directBadge}
                 ${underTargetBadge}
                 ${sweepBadges.join('')}
+                ${budgetBadge}
                 ${outsideBadge}
                 <button class="btn btn-xs btn-outline-secondary export-gpx-btn ms-auto"
-                        data-variant="${dataKey}"
-                        aria-label="Export GPX ${label}">
+                        aria-label="Export GPX route">
                     <i class="bi bi-download" aria-hidden="true"></i> Export GPX
                 </button>
             </div>`;
@@ -3202,32 +3271,20 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
 
     const labelEl = badgeEl.querySelector('.route-label');
     if (labelEl) {
-        const parts = [];
-        if (short) parts.push(`${short.distLabel} (−)`);
-        if (long)  parts.push(skipExpansion ? `${long.distLabel} (direct)` : (singleRoute ? long.distLabel : `${long.distLabel} (+)`));
         const tilesSuffix = verified
-            ? (unionMap.size === 0 ? ' · 0 new tiles reached' : ` ${formatTileBreakdown([...unionMap.values()])}`)
+            ? (claimed.length === 0 ? ' · 0 new tiles reached' : ` ${formatTileBreakdown(claimed)}`)
             : '';
-        labelEl.textContent = `${routeDirLabel(route)} · ${parts.join(' / ')}${tilesSuffix}`;
+        labelEl.textContent = `${routeDirLabel(route)} · ${skipExpansion ? `${distLabel} (direct)` : distLabel}${tilesSuffix}`;
         // #640: yard / übersquadrat gain, fetched after the card is drawn.
-        if (verified && unionMap.size > 0) showAchievementDelta(labelEl, [...unionMap.values()]);
+        if (verified && claimed.length > 0) showAchievementDelta(labelEl, claimed);
     }
 
-    infoEl.innerHTML =
-        variantRow(short, 'Short:', 'short', shortClaimed) +
-        variantRow(long,  singleRoute ? 'Route:' : 'Long:', 'long', longClaimed);
+    infoEl.innerHTML = routeRow();
     infoEl.classList.remove('d-none');
 
-    // Wire up GPX exports.
-    infoEl.querySelectorAll('.export-gpx-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const key = btn.dataset.variant;
-            const coords = key.endsWith('-short')
-                ? (shortResult && shortResult.coordinates)
-                : (longResult  && longResult.coordinates);
-            if (coords) downloadGpx(coords, direction);
-        });
-    });
+    // Wire up the GPX export.
+    const exportBtn = infoEl.querySelector('.export-gpx-btn');
+    if (exportBtn) exportBtn.addEventListener('click', () => downloadGpx(routeResult.coordinates, direction));
 
     plotBtn.innerHTML = '<i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Re-plot';
     plotBtn.disabled = false;
@@ -3265,7 +3322,9 @@ function downloadGpx(coordinates, direction) {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    // Revoking right after click() can cancel the download on some iOS
+    // Safari versions (#675) — give the browser time to start it first.
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 // ── Cache management ────────────────────────────────────────────

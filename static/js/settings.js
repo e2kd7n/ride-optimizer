@@ -1778,7 +1778,7 @@
             const mapEl = document.getElementById('location-map');
             if (!mapEl || typeof L === 'undefined') return;
             _locationMap = L.map('location-map').setView([39.83, -98.58], 4);
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 attribution: '&copy; OpenStreetMap contributors',
                 maxZoom: 18,
             }).addTo(_locationMap);

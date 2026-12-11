@@ -82,7 +82,9 @@ function initializeSkipLinks() {
 function enhanceFocusIndicators() {
     // Ensure all interactive elements are keyboard accessible
     const interactiveElements = document.querySelectorAll(
-        '.route-card-compact, .route-library-card, .next-commute-card, .activity-item'
+        // Not .route-library-card: it holds its own buttons/links, and a
+        // role="button" around interactive content is invalid (#675).
+        '.route-card-compact, .next-commute-card, .activity-item'
     );
 
     interactiveElements.forEach(element => {
