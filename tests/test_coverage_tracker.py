@@ -37,6 +37,9 @@ from src.coverage_tracker import (
     _tile_runs,
     _interior_tiles,
     achievement_delta,
+    square_candidates,
+    yard_components,
+    _largest_group,
     TILE_ZOOM,
     SQUADRATINHO_ZOOM,
 )
@@ -654,6 +657,134 @@ class TestAchievementDelta:
         assert d["yard"] == {"before": 20, "after": 25}
         assert d["ubersquadrat"] == {"before": 3, "after": 7}
         assert t.get_achievements(TILE_ZOOM)["yard"]["size"] == 20
+
+
+def _pairs(keys):
+    return {tuple(map(int, k.split(","))) for k in keys}
+
+
+class TestSquareCandidates:
+    """Next-size übersquadrat candidates (#638): squares in a window with
+    few missing tiles, from a prefix sum over a dense bitmap."""
+
+    def _brute(self, tiles, window, side, max_missing):
+        min_x, min_y, max_x, max_y = window
+        out = {}
+        for x in range(min_x, max_x - side + 2):
+            for y in range(min_y, max_y - side + 2):
+                missing = {(a, b) for a in range(x, x + side) for b in range(y, y + side)} - tiles
+                if 0 < len(missing) <= max_missing:
+                    out[(x, y)] = missing
+        return out
+
+    def test_growing_the_current_square_in_place(self):
+        tiles = _pairs(_block(10, 10, 5, 5))
+        cands = square_candidates(tiles, (5, 5, 20, 20), 6, 11)
+        # Four 6x6 squares hold the 5x5 one, each missing an L of 11 tiles.
+        assert {(c["x"], c["y"]) for c in cands} == {(9, 9), (10, 9), (9, 10), (10, 10)}
+        for c in cands:
+            assert c["side"] == 6 and c["missing_count"] == 11 == len(c["missing"])
+            square = {(a, b) for a in range(c["x"], c["x"] + 6) for b in range(c["y"], c["y"] + 6)}
+            assert {tuple(t) for t in c["missing"]} == square - tiles
+
+    def test_a_nearly_full_square_elsewhere_ranks_first(self):
+        tiles = _pairs(_block(0, 0, 5, 5)) | (_pairs(_block(30, 0, 6, 6)) - {(32, 2), (33, 4)})
+        cands = square_candidates(tiles, (0, 0, 40, 10), 6, 11)
+        assert (cands[0]["x"], cands[0]["y"], cands[0]["missing_count"]) == (30, 0, 2)
+        assert sorted(map(tuple, cands[0]["missing"])) == [(32, 2), (33, 4)]
+        assert [c["missing_count"] for c in cands] == sorted(c["missing_count"] for c in cands)
+
+    def test_matches_brute_force_on_random_grids(self):
+        import random
+        for seed in range(60):
+            rnd = random.Random(seed)
+            tiles = {(rnd.randint(0, 14), rnd.randint(0, 14)) for _ in range(rnd.randint(20, 200))}
+            side, max_missing = rnd.randint(1, 6), rnd.randint(1, 10)
+            window = (0, 0, 14, 14)
+            got = {(c["x"], c["y"]): {tuple(t) for t in c["missing"]}
+                   for c in square_candidates(tiles, window, side, max_missing, limit=10_000)}
+            assert got == self._brute(tiles, window, side, max_missing), seed
+
+    def test_limit_and_tiebreak_by_distance(self):
+        tiles = _pairs(_block(0, 0, 20, 20)) - {(2, 2), (17, 17)}
+        cands = square_candidates(tiles, (0, 0, 19, 19), 3, 1, limit=1, centre=(18, 18))
+        assert len(cands) == 1
+        assert [17, 17] in cands[0]["missing"]
+
+    def test_side_larger_than_window(self):
+        assert square_candidates({(0, 0)}, (0, 0, 2, 2), 5, 25) == []
+
+
+class TestYardComponents:
+    """Interior components near a window, sized over the full history (#639)."""
+
+    def _run(self, keys, window):
+        tiles = _pairs(keys)
+        index = _make_tile_index(set(), tiles)
+        interior = _interior_tiles(tiles)
+        yard = frozenset(_largest_group(interior))
+        return yard_components(index, interior, yard, window), interior, yard
+
+    def test_sizes_are_global_even_when_the_window_clips(self):
+        # 9x9 block (interior 7x7 = 49) and a 5x5 one (interior 9), gap of 1.
+        keys = _block(0, 0, 9, 9) | _block(10, 0, 5, 5)
+        res, interior, yard = self._run(keys, (7, 0, 12, 8))
+        assert res["components"][res["yard_component"]] == 49
+        other = [i for i in range(len(res["components"])) if i != res["yard_component"]]
+        assert [res["components"][i] for i in other] == [9]
+        labelled = {(x, y): cid for y, x0, x1, cid in res["interior_runs"] for x in range(x0, x1 + 1)}
+        assert set(labelled) == {t for t in interior if 7 <= t[0] <= 12 and t[1] <= 8}
+        assert {t for t, cid in labelled.items() if cid == res["yard_component"]} == \
+            {t for t in yard if 7 <= t[0] <= 12}
+
+    def test_window_without_the_yard(self):
+        keys = _block(0, 0, 9, 9) | _block(20, 0, 5, 5)
+        res, _, _ = self._run(keys, (19, 0, 30, 10))
+        assert res["yard_component"] is None
+        assert res["components"] == [9]
+
+    def test_rows_split_at_gaps_between_components(self):
+        keys = _block(0, 0, 5, 3) | _block(6, 0, 5, 3)
+        res, _, _ = self._run(keys, (0, 0, 10, 2))
+        assert [r[:3] for r in res["interior_runs"]] == [[1, 1, 3], [1, 7, 9]]
+        assert res["interior_runs"][0][3] != res["interior_runs"][1][3]
+
+
+class TestObjectiveTrackerMethods:
+    X0, Y0 = 4800, 6100
+
+    @pytest.fixture
+    def tracker(self, tmp_path):
+        config = MagicMock()
+        config.get = MagicMock(side_effect=lambda key, default=None: default)
+        t = CoverageTracker(config)
+        t.cache_dir = tmp_path
+        t._activities_cache = []
+        tiles = _pairs(_block(self.X0, self.Y0, 7, 7))
+        t._tile_index_cache[TILE_ZOOM] = _make_tile_index(set(), tiles)
+        return t
+
+    def test_ubersquadrat_candidates_flag_the_current_square(self, tracker):
+        window = (self.X0 - 3, self.Y0 - 3, self.X0 + 10, self.Y0 + 10)
+        res = tracker.get_ubersquadrat_candidates(TILE_ZOOM, window)
+        assert res["n"] == 7
+        eight = [c for c in res["candidates"] if c["side"] == 8]
+        nine = [c for c in res["candidates"] if c["side"] == 9]
+        assert len(eight) == 4 and all(c["contains_current"] and c["missing_count"] == 15 for c in eight)
+        assert nine and all(c["missing_count"] == 32 for c in nine)
+        # The window grows by a side so a square on its edge still counts.
+        assert res["window"] == [window[0] - 8, window[1] - 8, window[2] + 8, window[3] + 8]
+
+    def test_window_too_large_is_rejected(self, tracker):
+        with pytest.raises(ValueError):
+            tracker.get_ubersquadrat_candidates(TILE_ZOOM, (0, 0, 5000, 5000))
+
+    def test_yard_components(self, tracker):
+        res = tracker.get_yard_components(TILE_ZOOM, (self.X0, self.Y0, self.X0 + 3, self.Y0 + 3))
+        assert res["yard_size"] == 25
+        assert res["components"] == [25]
+        assert res["yard_component"] == 0
+        assert res["interior_runs"] == [[self.Y0 + r, self.X0 + 1, self.X0 + 3, 0] for r in (1, 2, 3)]
 
 
 # ── CoverageTracker ─────────────────────────────────────────────

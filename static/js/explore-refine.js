@@ -639,8 +639,10 @@
      * Which inner waypoint to drop when a route is over its distance cap:
      * pure padding first, otherwise the one with the fewest tiles per km of
      * (straight-line) distance its removal saves. `meta[i]` describes
-     * waypoints[i + 1]: {tiles?: number, padding?: boolean}.
-     * Returns an index into `waypoints` (1..length-2), or -1 if none.
+     * waypoints[i + 1]: {tiles?: number, padding?: boolean, mandatory?: boolean}.
+     * A mandatory stop (one of a "Grow übersquadrat" square's missing
+     * tiles, #638) is never dropped. Returns an index into `waypoints`
+     * (1..length-2), or -1 if none.
      */
     function chooseDropIndex(waypoints, meta) {
         if (waypoints.length <= 2) return -1;
@@ -648,6 +650,7 @@
         if (pad !== -1) return pad + 1;
         let best = -1, bestRate = Infinity;
         for (let i = 1; i < waypoints.length - 1; i++) {
+            if (meta[i - 1] && meta[i - 1].mandatory) continue;
             const saved = haversineKm(waypoints[i - 1], waypoints[i]) + haversineKm(waypoints[i], waypoints[i + 1]) -
                 haversineKm(waypoints[i - 1], waypoints[i + 1]);
             const tiles = (meta[i - 1] && typeof meta[i - 1].tiles === 'number') ? meta[i - 1].tiles : 1;

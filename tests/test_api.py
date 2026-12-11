@@ -251,6 +251,35 @@ class TestExplorationAchievementsAPI:
 
 
 @pytest.mark.unit
+class TestExplorationObjectiveAPI:
+    """GET /api/exploration/ubersquadrat-candidates (#638) and
+    /api/exploration/yard-components (#639)."""
+
+    BOX = 'south=41.90&west=-87.70&north=41.95&east=-87.65'
+
+    def test_ubersquadrat_candidates(self, client):
+        response = client.get(f'/api/exploration/ubersquadrat-candidates?zoom=14&{self.BOX}&lat=41.92&lon=-87.68')
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['status'] == 'success'
+        assert {'n', 'candidates', 'window', 'achievements_version'} <= set(data)
+
+    def test_yard_components(self, client):
+        response = client.get(f'/api/exploration/yard-components?zoom=17&{self.BOX}')
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['status'] == 'success'
+        assert {'yard_size', 'yard_component', 'components', 'interior_runs'} <= set(data)
+
+    @pytest.mark.parametrize('path', ['ubersquadrat-candidates', 'yard-components'])
+    def test_bad_requests_rejected(self, client, path):
+        assert client.get(f'/api/exploration/{path}?zoom=15&{self.BOX}').status_code == 400
+        assert client.get(f'/api/exploration/{path}?zoom=14').status_code == 400
+        too_big = 'south=40&west=-88&north=42.5&east=-87'
+        assert client.get(f'/api/exploration/{path}?zoom=14&{too_big}').status_code == 400
+
+
+@pytest.mark.unit
 class TestExplorationInvalidateAPI:
     """Tests for POST /api/exploration/invalidate (#571, #576).
 

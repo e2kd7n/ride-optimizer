@@ -252,6 +252,24 @@ class ExplorationService:
             return {"status": "error", "message": str(exc)}
         return {"status": "success", "achievementDelta": delta}
 
+    def get_ubersquadrat_candidates(self, zoom: int, window, centre=None) -> Dict[str, Any]:
+        """Next-size übersquadrat squares near a tile window (#638)."""
+        try:
+            return {"status": "success",
+                    **self._tracker.get_ubersquadrat_candidates(zoom, window, centre=centre)}
+        except Exception as exc:
+            logger.error("Übersquadrat candidates failed: %s", exc, exc_info=True)
+            return {"status": "error", "message": str(exc)}
+
+    def get_yard_components(self, zoom: int, window) -> Dict[str, Any]:
+        """Interior components near a tile window, sized over the full
+        history (#639)."""
+        try:
+            return {"status": "success", **self._tracker.get_yard_components(zoom, window)}
+        except Exception as exc:
+            logger.error("Yard components failed: %s", exc, exc_info=True)
+            return {"status": "error", "message": str(exc)}
+
     def get_roadless_tiles(
         self,
         bounds,

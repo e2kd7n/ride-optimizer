@@ -178,7 +178,9 @@ document.addEventListener('DOMContentLoaded', () => {
     initMap();
     initWorker();
     initAchievementToggles();
+    initObjectiveControls();
     document.getElementById('coverage-type-select').addEventListener('change', () => {
+        updateOptimizeForUi();
         if (startMarker) debouncedLoadCoverage();
     });
     document.getElementById('clear-cache-btn').addEventListener('click', clearCache);
@@ -352,6 +354,7 @@ function initMap() {
     tileLayer = L.layerGroup().addTo(map);
     tileLayerSecondary = L.layerGroup().addTo(map);
     newTilesLayer = L.layerGroup().addTo(map);  // above coverage, below routes
+    objectiveLayer = L.layerGroup().addTo(map);  // grow-mode target (#638, #639)
     // FeatureGroup, not LayerGroup — routeLayer.getBounds() (used to fit the
     // map after routes are generated) only exists on FeatureGroup in Leaflet
     // 1.9.4; LayerGroup lacks it despite otherwise sharing the same API.
@@ -553,6 +556,7 @@ function setSelectedArea(area) {
     selectedArea = area;
     document.getElementById('clear-area-btn').classList.remove('d-none');
     document.getElementById('area-status').textContent = 'Area selected — routes stay within it';
+    if (objectiveKind()) refreshObjectivePreview();
 }
 
 function clearArea() {
@@ -561,6 +565,7 @@ function clearArea() {
     selectedArea = null;
     document.getElementById('clear-area-btn').classList.add('d-none');
     document.getElementById('area-status').textContent = '';
+    if (objectiveKind()) refreshObjectivePreview();
 }
 
 // ── Polygon drawing ───────────────────────────────────────────────
@@ -876,7 +881,7 @@ function initWorker() {
     }
     // Versioned so a deploy that changes the worker isn't masked by a
     // browser-cached copy of the old one.
-    explorationWorker = new Worker('/js/exploration-worker.js?v=6');
+    explorationWorker = new Worker('/js/exploration-worker.js?v=7');
 }
 
 // ── Coverage loading ────────────────────────────────────────────
@@ -1566,6 +1571,7 @@ async function loadCoverage() {
         if (coverageKey !== _renderedCoverageKey) newTilesLayer.clearLayers();
         renderTiles(coverageData, coverageDataSecondary);
         syncAchievements();
+        if (objectiveKind()) refreshObjectivePreview();
         _renderedCoverageKey = coverageKey;
         // #582: the backend now always emits an explicit UTC offset
         // (datetime.now(timezone.utc).isoformat() -> "...+00:00", since the
@@ -1621,6 +1627,8 @@ async function loadCoverage() {
             } else {
                 clearRoadlessWarning();
             }
+            // Water rules out squares and yard gains (#638, #639).
+            if (objectiveKind()) refreshObjectivePreview();
         }).catch(() => {}); // fetchOne/fetchRoadless already catch their own errors into a status object; this is just a backstop.
         _roadlessPending = pending;
     } catch (e) {
@@ -1661,6 +1669,308 @@ function initAchievementToggles() {
             if (coverageData) renderTiles(coverageData, coverageDataSecondary);
         });
     }
+}
+
+// ── Grow übersquadrat / Grow yard (#638, #639) ─────────────────
+//
+// What to target is decided by the planner-agnostic functions in
+// explore-objectives.js, from full-history data the server sends for the
+// loaded coverage area (/ubersquadrat-candidates, /yard-components). This
+// glue fetches it, shows the target before generating, and hands the chosen
+// objective to the worker.
+
+const OBJECTIVE_MODES = { grow_ubersquadrat: 'ubersquadrat', grow_yard: 'yard' };
+// Largest bbox span the objective endpoints accept (MAX_OBJECTIVE_BBOX_DEGREES
+// in app/api/planner_bp.py), a hair under.
+const OBJECTIVE_MAX_BBOX_DEGREES = 1.95;
+const MAX_BRIDGE_LABELS = 3;
+const OBJECTIVE_STYLES = {
+    // Identity magenta, as the übersquadrat outline (FAIR_WEATHER_BRAND_BOOK.md).
+    square:  { color: '#A8457E', weight: 3, opacity: 0.95, dashArray: '8,6', fill: false },
+    missing: { color: '#A8457E', weight: 1, fillColor: '#A8457E', fillOpacity: 0.45 },
+    // Identity teal for yard gain: distinct from the cobalt/purple grids
+    // and the green of claimed tiles. Two steps (some / high).
+    gain: [
+        null,
+        { stroke: false, fillColor: '#1F8A8A', fillOpacity: 0.3 },
+        { stroke: false, fillColor: '#1F8A8A', fillOpacity: 0.65 },
+    ],
+    bridge:  { color: '#1F8A8A', weight: 4, opacity: 0.9, dashArray: '2,8', lineCap: 'round' },
+};
+const OPTIMIZE_HELP = {
+    tiles: 'Biggest unexplored areas within reach.',
+    efficiency: 'Most new tiles per distance ridden.',
+    frontier: 'Generic heuristic: favours unexplored areas bordering your rides, pushing outward. It doesn’t target your actual yard; use Grow yard for that.',
+    infill: 'Generic heuristic: favours unclaimed pockets enclosed by your rides, nearest first. It doesn’t target your actual yard; use Grow yard for that.',
+    grow_ubersquadrat: 'Routes through every tile still missing from the cheapest next-size square. The square and its missing tiles show on the map first.',
+    grow_yard: 'Scores tiles by how much they grow your yard (tiles with all four neighbours collected), including bridges that join another cluster to it.',
+};
+
+let objectiveLayer = null;
+// current: the last computed objective ({kind, zoom, coverage, data, ...}).
+// choiceId: the rider's chosen square ("side:x,y"), kept across re-ranks.
+const _objective = { seq: 0, current: null, choiceId: null };
+const _objectiveFetchCache = new window.ExploreRefine.LruMap(8);
+
+function objectiveKind() {
+    return OBJECTIVE_MODES[document.getElementById('optimize-for-select').value] || null;
+}
+
+/** The grid a grow mode targets: the coverage grid, or in Both mode the
+ *  segmented control's choice. */
+function objectiveZoom() {
+    const mode = getCoverageMode();
+    if (mode !== 'both') return parseInt(mode, 10);
+    const checked = document.querySelector('input[name="objective-grid"]:checked');
+    return checked ? parseInt(checked.value, 10) : 14;
+}
+
+function objectiveCoverage(zoom) {
+    return [coverageData, coverageDataSecondary].find(c => c && (c.zoom || 14) === zoom) || null;
+}
+
+/** Option names follow the grid (…inho at zoom 17), help text follows the
+ *  selection, and the Both-mode grid picker shows only for a grow mode. */
+function updateOptimizeForUi() {
+    const select = document.getElementById('optimize-for-select');
+    const mode = getCoverageMode();
+    const names = (kind) => mode === 'both'
+        ? (kind === 'uber' ? 'übersquadrat(inho)' : 'yard(inho)')
+        : window.ExploreAchievements.names(parseInt(mode, 10))[kind].toLowerCase();
+    select.querySelector('option[value="grow_ubersquadrat"]').textContent = `Grow ${names('uber')}`;
+    select.querySelector('option[value="grow_yard"]').textContent = `Grow ${names('yard')}`;
+    document.getElementById('optimize-for-help').textContent = OPTIMIZE_HELP[select.value] || '';
+    document.getElementById('objective-grid-toggle').classList.toggle('d-none', !(objectiveKind() && mode === 'both'));
+}
+
+function setObjectiveSummary(text, { nav = false } = {}) {
+    const box = document.getElementById('objective-summary');
+    document.getElementById('objective-summary-text').textContent = text || '';
+    box.classList.toggle('d-none', !text);
+    document.getElementById('objective-prev').classList.toggle('d-none', !nav);
+    document.getElementById('objective-next').classList.toggle('d-none', !nav);
+}
+
+/** The coverage area's bounds, clamped around the start to what the
+ *  objective endpoints accept. */
+function objectiveBounds(coverage) {
+    const [south, west, north, east] = coverage.bounds;
+    const s = startMarker.getLatLng();
+    const half = OBJECTIVE_MAX_BBOX_DEGREES / 2;
+    return [Math.max(south, s.lat - half), Math.max(west, s.lng - half),
+        Math.min(north, s.lat + half), Math.min(east, s.lng + half)];
+}
+
+async function fetchObjectiveData(kind, zoom, coverage, bounds) {
+    const s = startMarker.getLatLng();
+    const key = JSON.stringify([kind, zoom, coverage.achievements_version || '', bounds.map(v => v.toFixed(4)),
+        kind === 'ubersquadrat' ? [s.lat.toFixed(3), s.lng.toFixed(3)] : null]);
+    if (_objectiveFetchCache.has(key)) return _objectiveFetchCache.get(key);
+    const res = kind === 'ubersquadrat'
+        ? await api.getUbersquadratCandidates(zoom, bounds, { lat: s.lat, lon: s.lng })
+        : await api.getYardComponents(zoom, bounds);
+    if (!res || res.status !== 'success') throw new Error((res && res.message) || 'Could not load the target');
+    _objectiveFetchCache.set(key, res);
+    return res;
+}
+
+/** The grow-mode target for the current inputs: ranked squares (#638) or
+ *  yard gains and bridges (#639). Water comes from the coverage's
+ *  roadless_runs, so re-run this once they arrive. */
+async function computeObjective(kind, zoom, coverage) {
+    const R = window.ExploreRefine;
+    const Obj = window.ExploreObjectives;
+    const bounds = objectiveBounds(coverage);
+    const data = await fetchObjectiveData(kind, zoom, coverage, bounds);
+    const grid = R.makeGrid(coverage);
+    const s = startMarker.getLatLng();
+    const start = { lat: s.lat, lon: s.lng };
+    const area = selectedArea;
+    const inArea = area ? (lat, lon) => R.pointInBounds([lat, lon], area) : null;
+    const r = grid.tileRange;
+    const base = { kind, zoom, coverage, data, bounds };
+
+    if (kind === 'ubersquadrat') {
+        const isPtp = document.getElementById('route-type-select').value === 'point_to_point';
+        const end = isPtp && endMarker ? { lat: endMarker.getLatLng().lat, lon: endMarker.getLatLng().lng } : null;
+        const { ranked, dropped } = Obj.rankSquareCandidates(data.candidates, {
+            zoom, start, end, n: data.n, isRoadless: grid.isRoadless, inArea,
+            inRange: r ? (x, y) => x >= r.minX && x <= r.maxX && y >= r.minY && y <= r.maxY : null,
+        });
+        return { ...base, n: data.n, ranked, dropped };
+    }
+
+    // Yard: tiles with a collected neighbour, two tiles inside the loaded
+    // area (gains look two tiles out), within reach and the drawn area.
+    const model = Obj.createYardModel({ has: grid.visited, isRoadless: grid.isRoadless, inputs: Obj.yardInputsFromServer(data) });
+    const range = r && { minX: r.minX + 2, maxX: r.maxX - 2, minY: r.minY + 2, maxY: r.maxY - 2 };
+    if (!range || range.minX > range.maxX || range.minY > range.maxY) return { ...base, model, gains: [], bridges: [] };
+    const distanceKm = await resolveTargetDistanceKm();
+    const reachKm = distanceKm / 4;
+    const reachable = (x, y) => {
+        if (x < range.minX || x > range.maxX || y < range.minY || y > range.maxY) return false;
+        const c = Obj.tileCentre(x, y, zoom);
+        return Obj.haversineKm(start, c) <= reachKm && (!inArea || inArea(c.lat, c.lon));
+    };
+    const cands = new Map();
+    for (const k of grid.visited) {
+        const [x, y] = Obj.parseKey(k);
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const nk = `${x + dx},${y + dy}`;
+            if (!grid.visited.has(nk) && !cands.has(nk) && reachable(x + dx, y + dy)) cands.set(nk, [x + dx, y + dy]);
+        }
+    }
+    const gains = Obj.yardTileGains(model, [...cands.values()]);
+    const bridges = Obj.findBridges(model, { range, canCollect: reachable, limit: MAX_BRIDGE_LABELS });
+    return { ...base, model, gains, bridges };
+}
+
+/** Recompute and redraw the grow-mode target. Safe to call often: data is
+ *  cached per coverage version and area, and a newer call wins. */
+async function refreshObjectivePreview() {
+    const seq = ++_objective.seq;
+    updateOptimizeForUi();
+    const kind = objectiveKind();
+    if (!kind) {
+        _objective.current = null;
+        if (objectiveLayer) objectiveLayer.clearLayers();
+        setObjectiveSummary(null);
+        return null;
+    }
+    const zoom = objectiveZoom();
+    const coverage = objectiveCoverage(zoom);
+    if (!startMarker || !coverage) {
+        _objective.current = null;
+        if (objectiveLayer) objectiveLayer.clearLayers();
+        setObjectiveSummary(startMarker ? 'Loading coverage for the target…' : 'Set a start point to see the target.');
+        return null;
+    }
+    if (!coverage.bounds) {
+        _objective.current = null;
+        if (objectiveLayer) objectiveLayer.clearLayers();
+        setObjectiveSummary('Zoom the map in to see the target.');
+        return null;
+    }
+    if (!_objective.current) setObjectiveSummary('Finding the target…');
+    let result;
+    try {
+        result = await computeObjective(kind, zoom, coverage);
+    } catch (e) {
+        result = { kind, zoom, coverage, error: (e && e.message) || String(e) };
+    }
+    if (seq !== _objective.seq) return _objective.current;
+    _objective.current = result;
+    drawObjective();
+    return result;
+}
+
+/** The chosen square of the current übersquadrat target (or null). */
+function chosenSquare() {
+    const cur = _objective.current;
+    if (!cur || cur.kind !== 'ubersquadrat' || !cur.ranked || !cur.ranked.length) return null;
+    const i = cur.ranked.findIndex(c => `${c.side}:${c.x},${c.y}` === _objective.choiceId);
+    return cur.ranked[i === -1 ? 0 : i];
+}
+
+function cycleSquare(step) {
+    const cur = _objective.current;
+    if (!cur || !cur.ranked || cur.ranked.length < 2) return;
+    const now = cur.ranked.indexOf(chosenSquare());
+    const next = cur.ranked[(now + step + cur.ranked.length) % cur.ranked.length];
+    _objective.choiceId = `${next.side}:${next.x},${next.y}`;
+    drawObjective();
+}
+
+function drawObjective() {
+    if (!objectiveLayer) objectiveLayer = L.layerGroup().addTo(map);
+    objectiveLayer.clearLayers();
+    const cur = _objective.current;
+    if (!cur) { setObjectiveSummary(null); return; }
+    if (cur.error) { setObjectiveSummary(`Couldn’t load the target: ${cur.error}`); return; }
+    const A = window.ExploreAchievements;
+    const zoom = cur.zoom;
+
+    if (cur.kind === 'ubersquadrat') {
+        const sq = chosenSquare();
+        if (!sq) {
+            const side = cur.n + 1;
+            const why = cur.dropped.area ? ' inside the drawn area'
+                : cur.dropped.water ? ' (the nearby ones contain open water)' : ' within reach';
+            setObjectiveSummary(`No ${side}×${side} square can be completed${why}.`);
+            return;
+        }
+        objectiveLayer.addLayer(L.rectangle(A.squareLatLngBounds(sq.x, sq.y, sq.side, zoom),
+            { ...OBJECTIVE_STYLES.square, interactive: false }));
+        const opts = tileRectOptions(OBJECTIVE_STYLES.missing, sq.missing.length);
+        for (const [x, y] of sq.missing) {
+            const b = window.ExploreRefine.tileBounds(x, y, zoom);
+            objectiveLayer.addLayer(L.rectangle([[b[0], b[1]], [b[2], b[3]]], opts));
+        }
+        const dist = window.formatDistance ? window.formatDistance(sq.estKm, 0) : `${Math.round(sq.estKm)} km`;
+        let text = A.formatSquareSummary(sq, dist);
+        if (sq.lookahead) text += ' (lookahead)';
+        if (cur.ranked.length > 1) text += ` · ${cur.ranked.indexOf(sq) + 1} of ${cur.ranked.length}`;
+        setObjectiveSummary(text, { nav: cur.ranked.length > 1 });
+        return;
+    }
+
+    // Yard: gain shading in two steps, plus the best bridges labelled.
+    const buckets = [[], [], []];
+    for (const g of cur.gains) buckets[A.gainBucket(g.gain)].push(g);
+    for (const b of cur.bridges) for (const [x, y] of b.tiles) buckets[2].push({ x, y });
+    const total = buckets[1].length + buckets[2].length;
+    for (const level of [1, 2]) {
+        const opts = tileRectOptions(OBJECTIVE_STYLES.gain[level], total);
+        for (const { x, y } of buckets[level]) {
+            const b = window.ExploreRefine.tileBounds(x, y, zoom);
+            objectiveLayer.addLayer(L.rectangle([[b[0], b[1]], [b[2], b[3]]], opts));
+        }
+    }
+    cur.bridges.slice(0, MAX_BRIDGE_LABELS).forEach((b) => {
+        const latlngs = b.path.map(([x, y]) => { const c = window.ExploreObjectives.tileCentre(x, y, zoom); return [c.lat, c.lon]; });
+        if (latlngs.length < 2) return;
+        // Numbers only: Leaflet renders tooltip strings as HTML.
+        L.polyline(latlngs, OBJECTIVE_STYLES.bridge)
+            .bindTooltip(`+${Number(b.gain).toLocaleString()} if bridged`, { permanent: true, direction: 'center', className: 'objective-bridge-tooltip' })
+            .addTo(objectiveLayer);
+    });
+    const names = A.names(zoom);
+    let text = `${names.yard} ${(cur.data.yard_size || 0).toLocaleString()}`;
+    text += cur.gains.length
+        ? ` · ${cur.gains.length.toLocaleString()} tile${cur.gains.length === 1 ? '' : 's'} in reach grow it`
+        : ` · no tile in reach grows it`;
+    if (cur.bridges.length) {
+        const b = cur.bridges[0];
+        text += ` · bridge +${b.gain.toLocaleString()} for ${b.tiles.length} tile${b.tiles.length === 1 ? '' : 's'}`;
+    }
+    setObjectiveSummary(text);
+}
+
+/** The worker's `objective` for a run, from a fresh target (water data may
+ *  have arrived since the preview). Returns {objective} or {message} when
+ *  there is nothing to aim at. */
+async function objectiveForRun() {
+    const cur = await refreshObjectivePreview();
+    if (!cur) return { message: 'The grow target isn’t ready yet — set a start point and wait for coverage.' };
+    if (cur.error) return { message: `Couldn’t load the grow target: ${cur.error}` };
+    if (cur.kind === 'ubersquadrat') {
+        const sq = chosenSquare();
+        if (!sq) return { message: document.getElementById('objective-summary-text').textContent };
+        return { objective: { kind: 'ubersquadrat', zoom: cur.zoom, side: sq.side, x: sq.x, y: sq.y, missing: sq.missing } };
+    }
+    if (!cur.gains.length && !cur.bridges.length) {
+        return { message: `No tile within reach grows your ${window.ExploreAchievements.names(cur.zoom).yard.toLowerCase()} — try a longer distance or another start point.` };
+    }
+    return { objective: { kind: 'yard', zoom: cur.zoom, components: cur.data } };
+}
+
+function initObjectiveControls() {
+    document.getElementById('optimize-for-select').addEventListener('change', () => { refreshObjectivePreview(); });
+    document.querySelectorAll('input[name="objective-grid"]').forEach(el =>
+        el.addEventListener('change', () => { refreshObjectivePreview(); }));
+    document.getElementById('objective-prev').addEventListener('click', () => cycleSquare(-1));
+    document.getElementById('objective-next').addEventListener('click', () => cycleSquare(1));
+    updateOptimizeForUi();
 }
 
 // #579 — below map zoom 10, loadCoverage() requests full-history coverage
@@ -2085,6 +2395,23 @@ async function generateRoute() {
 async function generateRouteRun(runId, mode, btn, statusEl, spinnerEl) {
     await awaitRoadlessData(statusEl);
     if (runId !== _runSeq) return;
+
+    // Grow modes (#638, #639): the target is computed after the water wait
+    // above, so a square with open water is never chosen.
+    let objective = null;
+    if (objectiveKind()) {
+        statusEl.textContent = 'Finding the grow target…';
+        const res = await objectiveForRun();
+        if (runId !== _runSeq) return;
+        if (!res.objective) {
+            _generating = false;
+            spinnerEl.classList.add('d-none');
+            updateWorkflowState();
+            statusEl.textContent = res.message;
+            return;
+        }
+        objective = res.objective;
+    }
     statusEl.textContent = 'Computing exploration routes…';
 
     clearHighlight();
@@ -2149,8 +2476,10 @@ async function generateRouteRun(runId, mode, btn, statusEl, spinnerEl) {
             if (msg.candidates) {
                 _phase1Candidates[msg.route.direction] = msg.candidates;
             }
-            const score = (msg.route.stats && typeof msg.route.stats.unvisited === 'number')
-                ? msg.route.stats.unvisited : 0;
+            // Grow yard: the best route is the one that grows the yard most.
+            const o = msg.route.objective;
+            const score = (o && o.kind === 'yard') ? o.after - o.before
+                : (msg.route.stats && typeof msg.route.stats.unvisited === 'number') ? msg.route.stats.unvisited : 0;
             if (score > bestScore) {
                 bestScore = score;
                 bestRoute = msg.route;
@@ -2187,7 +2516,11 @@ async function generateRouteRun(runId, mode, btn, statusEl, spinnerEl) {
                     plotRoadRoute(bestRoute.direction, bestRoute, distanceKm, bestBadge);
                 }
             } else {
-                statusEl.textContent = 'No unclaimed tiles within reach were worth the ride — try a longer distance, a different start point, or the Squadrats grid';
+                statusEl.textContent = objective
+                    ? (objective.kind === 'yard'
+                        ? 'No yard-growing tile within reach was worth the ride — try a longer distance or another start point'
+                        : 'No route could reach the square’s missing tiles — try a longer distance')
+                    : 'No unclaimed tiles within reach were worth the ride — try a longer distance, a different start point, or the Squadrats grid';
                 offerCachedRoutesFallback(statusEl);
             }
             return;
@@ -2259,6 +2592,7 @@ async function generateRouteRun(runId, mode, btn, statusEl, spinnerEl) {
         ptpEfficientKm: _ptpEfficientKm,
         ptpWild,
         isPtpCorridor: routeType === 'point_to_point' && _coverageIsCorridor,
+        objective,
     });
 }
 
@@ -2336,7 +2670,9 @@ async function generateWorkoutComboRun(runId, statusEl, finish) {
     // (commute_service: rep.distance / 1000); dividing again turned a 15 km
     // commute into a 15 m target, so the combo never found anything.
     const distanceKm = workoutRoute.distance ? Number(workoutRoute.distance) : parseFloat(document.getElementById('distance-slider').value);
-    const optimizeFor = document.getElementById('optimize-for-select').value;
+    // The grow modes (#638, #639) target an achievement, not a corridor:
+    // the combo falls back to most new tiles for them.
+    const optimizeFor = objectiveKind() ? 'tiles' : document.getElementById('optimize-for-select').value;
     const mode = getCoverageMode();
 
     clearHighlight();
@@ -2451,6 +2787,37 @@ function routeDirLabel(route) {
     return `${DIRECTION_LABELS[route.direction]}${shapeTag}`;
 }
 
+/** A grow-mode route's planned result for its Phase-1 card (#638, #639):
+ *  {text, title} or null. */
+function objectivePlanText(route) {
+    const o = route.objective;
+    if (!o) return null;
+    const A = window.ExploreAchievements;
+    if (o.kind === 'ubersquadrat') {
+        return {
+            text: A.formatUberProgress(o.side, o.planned, o.total, o.zoom),
+            title: o.complete ? 'Planned: the preview passes every missing tile of the target square.'
+                : `Planned: only ${o.planned} of the square’s ${o.total} missing tiles fit the distance. Raise it to complete the square.`,
+        };
+    }
+    if (o.kind === 'yard' && o.after > o.before) {
+        return {
+            text: A.formatYardChange(o.before, o.after, o.zoom),
+            title: `Planned yard growth${o.bridges ? `, including ${o.bridges} bridge${o.bridges === 1 ? '' : 's'} to another cluster` : ''}. The plotted road route’s card shows the real gain.`,
+        };
+    }
+    return null;
+}
+
+/** The badge for a grow-mode objective, as an element (text set safely). */
+function objectiveBadge(text, title, complete) {
+    const span = document.createElement('span');
+    span.className = `badge route-objective-badge ${complete ? 'bg-success-subtle text-success-emphasis' : 'bg-secondary-subtle text-secondary-emphasis'}`;
+    span.textContent = text;
+    span.title = title;
+    return span;
+}
+
 function addRouteListItem(route, index, targetDistanceKm, extraLabel = '') {
     const palette = _paletteFor(route.direction);
     const color = palette.base;
@@ -2474,6 +2841,12 @@ function addRouteListItem(route, index, targetDistanceKm, extraLabel = '') {
     `;
     document.getElementById('route-list').appendChild(badge);
     badge.querySelector('.swatch').style.background = color;
+    const plan = objectivePlanText(route);
+    if (plan) {
+        const info = badge.querySelector('.route-phase2-info');
+        info.appendChild(objectiveBadge(plan.text, plan.title, route.objective.complete === true));
+        info.classList.remove('d-none');
+    }
 
     badge.addEventListener('click', (e) => {
         if (e.target.closest('.plot-road-btn')) return;
@@ -2608,6 +2981,8 @@ async function refineRoute(baseWaypoints, opts) {
         return res;
     };
     const tilesOf = (res) => (grids.length ? R.countNewTiles(res.coordinates, grids) : 0);
+    // Waypoint index -> not a mandatory stop (#638), which no stage drops.
+    const notMandatory = (i) => !(meta[i - 1] && meta[i - 1].mandatory);
     // Optional pre-sweep stages may spend `n` more calls only if that still
     // leaves the sweep its reserve.
     const canSpendOptional = (n = 1) => {
@@ -2726,7 +3101,7 @@ async function refineRoute(baseWaypoints, opts) {
         // such stops in one re-route; keep the result only if it's shorter
         // and loses at most one tile (span attribution is approximate).
         if (grids.length) {
-            const useless = R.uselessStops(result.coordinates, waypoints, grids);
+            const useless = R.uselessStops(result.coordinates, waypoints, grids).filter(notMandatory);
             if (useless.length > 0 && canSpendOptional()) {
                 const drop = new Set(useless);
                 const trialWps = waypoints.filter((_, i) => !drop.has(i));
@@ -2747,6 +3122,7 @@ async function refineRoute(baseWaypoints, opts) {
         if (!allowRetrace) {
             for (let i = 0; i < MAX_RETRACE_FIXES; i++) {
                 if (retrace.fraction <= RETRACE_MAX_FRACTION || retrace.worstWaypoint === -1) break;
+                if (!notMandatory(retrace.worstWaypoint)) break;
                 if (!canSpendOptional()) break;
                 const w = retrace.worstWaypoint;
                 const trialWps = [...waypoints.slice(0, w), ...waypoints.slice(w + 1)];
@@ -2843,7 +3219,7 @@ async function refineRoute(baseWaypoints, opts) {
             };
             // Sweep stops whose road snap landed elsewhere claim nothing.
             // Drop them.
-            const useless = R.uselessStops(result.coordinates, waypoints, grids);
+            const useless = R.uselessStops(result.coordinates, waypoints, grids).filter(notMandatory);
             if (useless.length > 0) {
                 const drop = new Set(useless);
                 const trialWps = waypoints.filter((_, i) => !drop.has(i));
@@ -3012,7 +3388,7 @@ function formatTileBreakdown(claimed) {
  * shows nothing when nothing grows or the request fails, and a re-plot
  * (which rewrites the label) makes a late answer drop itself.
  */
-async function showAchievementDelta(labelEl, claimed) {
+async function showAchievementDelta(labelEl, claimed, { skip = null, onDelta = null } = {}) {
     const token = String((parseInt(labelEl.dataset.achievementSeq || '0', 10) || 0) + 1);
     labelEl.dataset.achievementSeq = token;
     const labelText = labelEl.textContent;
@@ -3028,7 +3404,8 @@ async function showAchievementDelta(labelEl, claimed) {
     }
     if (labelEl.dataset.achievementSeq !== token || labelEl.textContent !== labelText) return;
     if (!res || res.status !== 'success') return;
-    const delta = window.ExploreAchievements.formatDelta(res.achievementDelta, zooms);
+    if (onDelta) onDelta(res.achievementDelta || {});
+    const delta = window.ExploreAchievements.formatDelta(res.achievementDelta, zooms, skip);
     if (!delta) return;
     const span = document.createElement('span');
     span.className = 'route-achievement';
@@ -3102,7 +3479,12 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
     const candidates = (_phase1Candidates[direction] || []).slice();
     // Tile value of each Phase-1 waypoint (parallel to baseWaypoints'
     // inner points), so trimming drops the least valuable one first.
-    const baseMeta = route.waypoints.map(wp => ({ tiles: typeof wp.tiles === 'number' ? wp.tiles : 1 }));
+    // Mandatory stops (a grow-übersquadrat square's missing tiles, #638)
+    // are never trimmed to fit the distance.
+    const baseMeta = route.waypoints.map(wp => ({
+        tiles: typeof wp.tiles === 'number' ? wp.tiles : 1,
+        ...(wp.mandatory ? { mandatory: true } : {}),
+    }));
 
     // Rider-drawn area: when start (and end) are inside it, the backend
     // fences the road route inside it; pickups and any padding stay inside
@@ -3249,6 +3631,21 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
         }
         // #675: refinement stopped early to stay within the per-plot ORS
         // call budget (the endpoint allows 20 calls a minute).
+        // #638: how much of the target square the real road route claims.
+        let objectiveHtml = '';
+        const o = route.objective;
+        if (o && o.kind === 'ubersquadrat' && claimed) {
+            const missing = new Set(o.missing.map(([x, y]) => `${x},${y}`));
+            const nowHave = new Set(Object.keys((objectiveCoverage(o.zoom) || {}).visited || {}));
+            let covered = 0;
+            for (const k of missing) if (nowHave.has(k)) covered++;
+            for (const t of claimed) if (t.zoom === o.zoom && missing.delete(`${t.x},${t.y}`) && !nowHave.has(`${t.x},${t.y}`)) covered++;
+            objectiveHtml = objectiveBadge(
+                window.ExploreAchievements.formatUberProgress(o.side, covered, o.total, o.zoom),
+                'Missing tiles of the target square that this road route crosses.',
+                covered >= o.total,
+            ).outerHTML;
+        }
         const budgetBadge = sweepStats.budgetLimited
             ? `<span class="badge bg-secondary-subtle text-secondary-emphasis" title="Refinement stopped after ${sweepStats.calls} road-routing calls to stay under the routing service's rate limit, so this route may be a little less polished.">Routing budget reached</span>`
             : '';
@@ -3256,6 +3653,7 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
             <div class="d-flex align-items-center gap-2 flex-wrap mt-4px">
                 <span class="text-muted small">Route: ${distLabel} · ${routeResult.duration_min} min
                     ${surfText ? `· ${surfText}` : ''} ${tilesText}</span>
+                ${objectiveHtml}
                 ${outAndBackBadge}
                 ${directBadge}
                 ${underTargetBadge}
@@ -3276,7 +3674,25 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
             : '';
         labelEl.textContent = `${routeDirLabel(route)} · ${skipExpansion ? `${distLabel} (direct)` : distLabel}${tilesSuffix}`;
         // #640: yard / übersquadrat gain, fetched after the card is drawn.
-        if (verified && claimed.length > 0) showAchievementDelta(labelEl, claimed);
+        // A grow mode shows its own achievement as a badge instead (#638,
+        // #639): "Yard 412 → 469 (+57)" from the same server delta.
+        if (verified && claimed.length > 0) {
+            const o = route.objective;
+            showAchievementDelta(labelEl, claimed, o ? {
+                skip: { zoom: o.zoom, kind: o.kind === 'yard' ? 'yard' : 'uber' },
+                onDelta: o.kind !== 'yard' ? null : (delta) => {
+                    const d = delta[o.zoom] || delta[String(o.zoom)];
+                    const row = infoEl.querySelector('.d-flex');
+                    if (!d || !d.yard || !row) return;
+                    const badge = objectiveBadge(
+                        window.ExploreAchievements.formatYardChange(d.yard.before, d.yard.after, o.zoom),
+                        'Your yard before and after riding this road route, over your full ride history.',
+                        d.yard.after > d.yard.before,
+                    );
+                    row.insertBefore(badge, row.querySelector('.export-gpx-btn'));
+                },
+            } : {});
+        }
     }
 
     infoEl.innerHTML = routeRow();

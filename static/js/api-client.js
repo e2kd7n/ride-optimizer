@@ -413,6 +413,36 @@ class APIClient {
         return this.fetch(`/exploration/achievements?zoom=${encodeURIComponent(zoom)}`, { timeoutMs: 30000 });
     }
 
+    /** Query string for an objective endpoint: zoom + [south, west, north, east]. */
+    _objectiveParams(zoom, bounds, extra = {}) {
+        const [south, west, north, east] = bounds;
+        const params = new URLSearchParams({
+            zoom: String(zoom),
+            south: south.toFixed(5), west: west.toFixed(5), north: north.toFixed(5), east: east.toFixed(5),
+        });
+        for (const [k, v] of Object.entries(extra)) if (v != null) params.set(k, String(v));
+        return params.toString();
+    }
+
+    /**
+     * Next-size übersquadrat squares near `bounds` (#638), from the full ride
+     * history, each with its missing tiles. `start` ({lat, lon}) breaks ties
+     * by distance. Same timeout as getAchievements: the first call after a
+     * restart may compute the achievements.
+     */
+    async getUbersquadratCandidates(zoom, bounds, start = null) {
+        const qs = this._objectiveParams(zoom, bounds, start ? { lat: start.lat.toFixed(5), lon: start.lon.toFixed(5) } : {});
+        return this.fetch(`/exploration/ubersquadrat-candidates?${qs}`, { timeoutMs: 30000 });
+    }
+
+    /**
+     * Interior tiles near `bounds` labelled by component, with full-history
+     * component sizes (#639) — what the "Grow yard" scorer needs.
+     */
+    async getYardComponents(zoom, bounds) {
+        return this.fetch(`/exploration/yard-components?${this._objectiveParams(zoom, bounds)}`, { timeoutMs: 30000 });
+    }
+
     /**
      * Open-water tiles for one bbox or an array of bboxes, all in one
      * request (#604) — the backend fetches/caches water per snapped grid

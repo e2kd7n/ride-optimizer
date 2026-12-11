@@ -105,6 +105,14 @@ test('chooseDropIndex: padding first, else lowest tiles per km saved', () => {
     assert.equal(R.chooseDropIndex([pt(0, 0), pt(1, 1)], []), -1);
 });
 
+test('chooseDropIndex never drops a mandatory stop (#638)', () => {
+    const wps = [pt(0, 0), pt(1, 0), pt(5, 0), pt(1, 1), pt(0, 0)];
+    // The 5 km-out stop would go first, but it is mandatory.
+    assert.notEqual(R.chooseDropIndex(wps, [{ tiles: 5 }, { tiles: 5, mandatory: true }, { tiles: 5 }]), 2);
+    const allMandatory = [{ tiles: 1, mandatory: true }, { tiles: 1, mandatory: true }, { tiles: 1, mandatory: true }];
+    assert.equal(R.chooseDropIndex(wps, allMandatory), -1);
+});
+
 test('cheapestInsertion: picks the leg the point is next to', () => {
     const wps = [pt(0, 0), pt(4, 0), pt(4, 4), pt(0, 0)];
     assert.equal(R.cheapestInsertion(wps, pt(4.2, 2)).index, 2);
