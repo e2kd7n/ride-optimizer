@@ -47,8 +47,11 @@ ENV PATH=/opt/venv/bin:$PATH \
 # only needed by weasyprint (legacy CLI PDF export, removed from
 # requirements.txt in #498 Phase 2).
 # curl: HEALTHCHECK. libffi8: runtime library for cffi/cryptography.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl libffi8 \
+# upgrade: the python base image lags Debian security updates by weeks; on
+# 2026-12-11 it was missing fixes for glibc, zlib, PAM, util-linux and zstd
+# (security audit 2026-12-11).
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends curl libffi8 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt/venv /opt/venv

@@ -51,6 +51,18 @@ def _parse_env_file(path: Path) -> dict:
     return result
 
 
+def _single_line(value: str) -> str:
+    """Drop every character ``str.splitlines()`` treats as a line break.
+
+    ``_parse_env_file`` reads the file back with ``splitlines()``, which also
+    splits on \\v, \\f, \\x1c-\\x1e, \\x85, U+2028 and U+2029, not just \\n and
+    \\r. Removing only \\n/\\r let a value such as ``"x\\u2028FOO=bar"`` (e.g. a
+    Strava client secret posted to /api/setup/credentials) come back as a
+    second, injected key (security audit 2026-12-11).
+    """
+    return ''.join(value.splitlines())
+
+
 def read_env() -> dict:
     """Return .env merged with runtime overrides (overrides take precedence)."""
     merged = _parse_env_file(env_path())
@@ -85,7 +97,7 @@ def _write_env_locked(data: dict) -> None:
                 lines_out.append(line)
 
     for key, value in data.items():
-        safe_value = str(value).replace('\n', '').replace('\r', '')
+        safe_value = _single_line(str(value))
         if key in existing:
             lines_out[existing[key]] = f'{key}={safe_value}'
         else:

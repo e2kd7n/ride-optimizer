@@ -31,6 +31,11 @@ def _load_or_create_secret_key() -> str:
         return key
     key_file = Path('config/secret_key')
     if key_file.exists():
+        # Keys written before the 0600 create below (e.g. the deployed one,
+        # still 0644) stay world-readable; tighten them on load (security
+        # audit 2026-12-11). Best-effort, a no-op on Windows.
+        from src.json_storage import secure_chmod
+        secure_chmod(key_file)
         return key_file.read_text().strip()
     key = secrets.token_hex(32)
     key_file.parent.mkdir(exist_ok=True)
@@ -317,6 +322,12 @@ def _register_after_request(app: Flask) -> None:
             "img-src 'self' data: https: blob:; "
             "font-src 'self' https://cdn.jsdelivr.net; "
             "connect-src 'self'; "
+            # Not covered by default-src: stop an injected <base> from
+            # re-pointing relative script URLs, and forms from posting
+            # off-site (security audit 2026-12-11).
+            "base-uri 'self'; "
+            "form-action 'self'; "
+            "object-src 'none'; "
             "frame-ancestors 'none'"
         )
         if _request.is_secure:

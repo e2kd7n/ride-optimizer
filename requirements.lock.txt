@@ -12,9 +12,9 @@ arrow==1.4.0
     # via stravalib
 blinker==1.9.0
     # via flask
-certifi==2026.6.17
+certifi==2026.11.20
     # via requests
-cffi==2.1.0 ; platform_python_implementation != 'PyPy'
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'
     # via cryptography
 charset-normalizer==3.4.9
     # via requests
@@ -24,7 +24,7 @@ colorama==0.4.6 ; sys_platform == 'win32'
     # via
     #   click
     #   tqdm
-cryptography==49.0.0
+cryptography==51.0.1
     # via -r requirements.txt
 defusedxml==0.7.1
     # via -r requirements.txt
@@ -54,7 +54,7 @@ garth==0.8.0
     # via -r requirements.txt
 geographiclib==2.1
     # via geopy
-geopy==2.4.1
+geopy==2.5.0
     # via -r requirements.txt
 googleapis-common-protos==1.75.0
     # via opentelemetry-exporter-otlp-proto-http
@@ -89,7 +89,7 @@ joblib==1.5.3
     # via scikit-learn
 limits==5.8.0
     # via flask-limiter
-logfire==4.37.0
+logfire==4.41.0
     # via garth
 markdown-it-py==4.2.0
     # via rich
@@ -119,28 +119,28 @@ numpy==2.5.1 ; python_full_version >= '3.12'
     #   scipy
 oauthlib==3.3.1
     # via requests-oauthlib
-opentelemetry-api==1.42.1
+opentelemetry-api==1.44.0
     # via
     #   anthropic
     #   opentelemetry-exporter-otlp-proto-http
     #   opentelemetry-instrumentation
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
-opentelemetry-exporter-otlp-proto-common==1.42.1
+opentelemetry-exporter-otlp-proto-common==1.44.0
     # via opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-http==1.42.1
+opentelemetry-exporter-otlp-proto-http==1.44.0
     # via logfire
-opentelemetry-instrumentation==0.63b1
+opentelemetry-instrumentation==0.65b0
     # via logfire
-opentelemetry-proto==1.42.1
+opentelemetry-proto==1.44.0
     # via
     #   opentelemetry-exporter-otlp-proto-common
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-sdk==1.42.1
+opentelemetry-sdk==1.44.0
     # via
     #   logfire
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-semantic-conventions==0.63b1
+opentelemetry-semantic-conventions==0.65b0
     # via
     #   opentelemetry-instrumentation
     #   opentelemetry-sdk
@@ -254,9 +254,9 @@ tzdata==2026.3
     #   arrow
     #   icalendar
     #   pandas
-urllib3==2.7.0
+urllib3==2.8.0
     # via requests
-werkzeug==3.1.8
+werkzeug==3.1.9
     # via
     #   flask
     #   flask-cors
