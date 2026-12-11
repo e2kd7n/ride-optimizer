@@ -1,0 +1,33 @@
+{
+ "version": 0.6,
+ "generator": "hand-written fixture for tests/js/router-build.test.js (own router M0, #645)",
+ "osm3s": { "timestamp_osm_base": "2026-12-01T00:00:00Z" },
+ "elements": [
+  { "type": "node", "id": 1, "lat": 42.1500, "lon": -87.8000 },
+  { "type": "node", "id": 2, "lat": 42.1510, "lon": -87.8000, "tags": { "highway": "traffic_signals" } },
+  { "type": "node", "id": 3, "lat": 42.1520, "lon": -87.8000 },
+  { "type": "node", "id": 4, "lat": 42.1525, "lon": -87.8000, "tags": { "barrier": "bollard" } },
+  { "type": "node", "id": 5, "lat": 42.1530, "lon": -87.8000 },
+  { "type": "node", "id": 6, "lat": 42.1540, "lon": -87.8000 },
+  { "type": "node", "id": 7, "lat": 42.1550, "lon": -87.8000 },
+  { "type": "node", "id": 8, "lat": 42.1500, "lon": -87.7990 },
+  { "type": "node", "id": 9, "lat": 42.1510, "lon": -87.7990 },
+  { "type": "node", "id": 10, "lat": 42.1510, "lon": -87.8030 },
+  { "type": "node", "id": 11, "lat": 42.1510, "lon": -87.8020 },
+  { "type": "node", "id": 12, "lat": 42.1510, "lon": -87.8040 },
+  { "type": "node", "id": 13, "lat": 42.1510, "lon": -87.8050 },
+  { "type": "node", "id": 14, "lat": 42.1510, "lon": -87.7900 },
+  { "type": "node", "id": 20, "lat": 42.1600, "lon": -87.8000 },
+  { "type": "node", "id": 21, "lat": 42.1600, "lon": -87.7900 },
+  { "type": "way", "id": 100, "nodes": [1, 2, 3], "tags": { "highway": "residential", "name": "South Dead End" } },
+  { "type": "way", "id": 101, "nodes": [3, 4, 5], "tags": { "highway": "footway" } },
+  { "type": "way", "id": 102, "nodes": [5, 6, 7], "tags": { "highway": "residential", "name": "North Dead End" } },
+  { "type": "way", "id": 103, "nodes": [8, 9], "tags": { "highway": "footway", "footway": "sidewalk" } },
+  { "type": "way", "id": 104, "nodes": [2, 11, 10], "tags": { "highway": "residential", "oneway": "yes" } },
+  { "type": "way", "id": 105, "nodes": [10, 12], "tags": { "highway": "residential", "oneway": "yes", "oneway:bicycle": "no" } },
+  { "type": "way", "id": 106, "nodes": [12, 13], "tags": { "highway": "tertiary", "oneway": "-1", "surface": "gravel" } },
+  { "type": "way", "id": 107, "nodes": [2, 14], "tags": { "highway": "cycleway" } },
+  { "type": "way", "id": 108, "nodes": [20, 21], "tags": { "highway": "motorway" } },
+  { "type": "way", "id": 109, "nodes": [14, 21], "tags": { "highway": "primary" } }
+ ]
+}

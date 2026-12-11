@@ -413,6 +413,27 @@ function initMap() {
     map.on('zoomend moveend', () => {
         if (startMarker) debouncedLoadCoverage();
     });
+
+    // Own router M0 spike (#645): ?router_debug=<area> draws a locally built
+    // graph package (tools/router/build_graph.js → static/router-debug/<area>/)
+    // over the map. Dev only: without the parameter nothing is loaded.
+    const routerDebugArea = new URLSearchParams(window.location.search).get('router_debug');
+    if (routerDebugArea && /^[\w-]+$/.test(routerDebugArea)) loadRouterDebugLayer(routerDebugArea);
+}
+
+/** Load the router debug scripts on demand and attach the layer (#645). */
+function loadRouterDebugLayer(area) {
+    const load = (src) => new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error(`failed to load ${src}`));
+        document.head.appendChild(s);
+    });
+    load('/js/router/graph-format.js')
+        .then(() => load('/js/router/router-debug-layer.js'))
+        .then(() => window.RouterDebugLayer.attach(map, area))
+        .catch((err) => console.error('[router debug]', err));
 }
 
 /** Enter area-draw mode `mode` ('rect' | 'polygon'), or leave it (null) (#491).
