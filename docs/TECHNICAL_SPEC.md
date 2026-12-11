@@ -672,11 +672,6 @@ long_rides:
   default_target_duration_hours: 2.0
   default_target_distance_km: 40
 
-output:
-  report_directory: "output/reports"
-  map_filename: "route_map.html"
-  report_filename: "commute_analysis.html"
-
 units:
   system: "imperial"  # Options: "metric" or "imperial"
   # metric: km, km/h, m/s (wind), °C

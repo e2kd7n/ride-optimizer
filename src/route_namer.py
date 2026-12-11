@@ -15,6 +15,7 @@ import time
 import json
 import os
 from datetime import datetime, timedelta
+from .config_schema import setting
 
 logger = SecureLogger(__name__)
 
@@ -66,25 +67,24 @@ class RouteNamer:
         self.config = config
         
         # Load route naming configuration
-        self.sampling_density = self.config.get('route_naming.sampling_density', 10) if config else 10
-        self.min_segment_length_pct = self.config.get('route_naming.min_segment_length_pct', 10) if config else 10
-        self.enable_segment_naming = self.config.get('route_naming.enable_segment_naming', True) if config else True
-        self.show_full_path = self.config.get('route_naming.show_full_path', True) if config else True
-        self.max_segments_in_name = self.config.get('route_naming.max_segments_in_name', 3) if config else 3
+        self.sampling_density = setting(self.config, 'route_naming.sampling_density')
+        self.min_segment_length_pct = setting(self.config, 'route_naming.min_segment_length_pct')
+        self.enable_segment_naming = setting(self.config, 'route_naming.enable_segment_naming')
+        self.show_full_path = setting(self.config, 'route_naming.show_full_path')
+        self.max_segments_in_name = setting(self.config, 'route_naming.max_segments_in_name')
         # Terrain thresholds (m/km)
-        self.terrain_rolling_threshold = self.config.get('route_naming.terrain_rolling_threshold', 15) if config else 15
-        self.terrain_hilly_threshold = self.config.get('route_naming.terrain_hilly_threshold', 30) if config else 30
-        self.commute_sampling_density = self.config.get('route_naming.commute_sampling_density', 20) if config else 20
+        self.terrain_rolling_threshold = setting(self.config, 'route_naming.terrain_rolling_threshold')
+        self.terrain_hilly_threshold = setting(self.config, 'route_naming.terrain_hilly_threshold')
+        self.commute_sampling_density = setting(self.config, 'route_naming.commute_sampling_density')
         
         # Load equivalent streets from config (parallel routes that should be treated
         # as the same). Location-specific, so there are no built-in defaults - set
         # route_naming.equivalent_streets in config/config.yaml.
-        default_equivalent_streets = {}
-        self.equivalent_streets = self.config.get('route_naming.equivalent_streets', default_equivalent_streets) if config else default_equivalent_streets
+        self.equivalent_streets = setting(self.config, 'route_naming.equivalent_streets')
         
         # Initialize geocoder with configurable settings
-        geocoder_timeout = self.config.get('route_naming.geocoder_timeout', 10) if config else 10
-        geocoder_user_agent = self.config.get('route_naming.geocoder_user_agent', 'strava_commute_analyzer') if config else 'strava_commute_analyzer'
+        geocoder_timeout = setting(self.config, 'route_naming.geocoder_timeout')
+        geocoder_user_agent = setting(self.config, 'route_naming.geocoder_user_agent')
         self.geolocator = Nominatim(user_agent=geocoder_user_agent, timeout=geocoder_timeout)
         
         # Set up persistent cache
@@ -192,7 +192,7 @@ class RouteNamer:
             Human-readable route name that clearly indicates where route goes
         """
         # Check if geocoding is disabled in config
-        if self.config and not self.config.get('route_analysis.enable_geocoding', True):
+        if self.config and not setting(self.config, 'route_analysis.enable_geocoding'):
             direction_label = "to Work" if direction == "home_to_work" else "to Home"
             route_num = route_id.split('_')[-1]
             return f"Route {route_num} {direction_label}"

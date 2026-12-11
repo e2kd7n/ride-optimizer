@@ -293,7 +293,7 @@ class TestExplorationInvalidateAPI:
         mock_config = MagicMock()
         mock_config.get = MagicMock(return_value="5 per minute")
         with patch("app.api.planner_bp.ConfigManager.get_instance", return_value=mock_config):
-            limit_string = _rate_limit("exploration.rate_limit_invalidate", "10 per minute")()
+            limit_string = _rate_limit("exploration.rate_limit_invalidate")()
 
         assert limit_string == "5 per minute"
         mock_config.get.assert_called_once_with("exploration.rate_limit_invalidate", "10 per minute")

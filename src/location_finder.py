@@ -13,6 +13,7 @@ from geopy.distance import geodesic
 
 from .data_fetcher import Activity
 from .secure_logger import SecureLogger
+from .config_schema import setting
 
 logger = SecureLogger(__name__)
 
@@ -42,8 +43,8 @@ class LocationFinder:
         """
         self.activities = activities
         self.config = config
-        self.eps = config.get('location_detection.clustering.eps', 0.002)
-        self.min_samples = config.get('location_detection.clustering.min_samples', 5)
+        self.eps = setting(config, 'location_detection.clustering.eps')
+        self.min_samples = setting(config, 'location_detection.clustering.min_samples')
         
     def extract_endpoints(self) -> List[Dict]:
         """
@@ -240,10 +241,10 @@ class LocationFinder:
             Tuple of (home_cluster, work_cluster)
         """
         # Get time windows from config
-        morning_start = self._parse_time(self.config.get('location_detection.time_windows.morning_start', '06:00'))
-        morning_end = self._parse_time(self.config.get('location_detection.time_windows.morning_end', '10:00'))
-        evening_start = self._parse_time(self.config.get('location_detection.time_windows.evening_start', '16:00'))
-        evening_end = self._parse_time(self.config.get('location_detection.time_windows.evening_end', '20:00'))
+        morning_start = self._parse_time(setting(self.config, 'location_detection.time_windows.morning_start'))
+        morning_end = self._parse_time(setting(self.config, 'location_detection.time_windows.morning_end'))
+        evening_start = self._parse_time(setting(self.config, 'location_detection.time_windows.evening_start'))
+        evening_end = self._parse_time(setting(self.config, 'location_detection.time_windows.evening_end'))
         
         # Score each cluster for "home-ness"
         score1 = self._calculate_home_score(cluster1, morning_start, morning_end, evening_start, evening_end)

@@ -29,6 +29,7 @@ from .data_fetcher import Activity
 from .location_finder import Location
 from .route_namer import RouteNamer, check_rate_limit_file
 from .json_storage import secure_chmod
+from .config_schema import setting
 from .route_comparison import (
     PreparedTrack, cluster_by_centres, corridor_cells, corridor_share,
     passes_commute_prefilter, possible_match_pairs,
@@ -192,8 +193,8 @@ class RouteAnalyzer:
         self.interactive = interactive
         self._enable_geocoding_override = enable_geocoding
         # Match rule (#613): see route_comparison.track_deviation_metrics.
-        self.max_p95_deviation_m = float(config.get('route_analysis.max_p95_deviation_m', 100.0))
-        self.min_coverage = float(config.get('route_analysis.min_coverage', 0.85))
+        self.max_p95_deviation_m = float(setting(config, 'route_analysis.max_p95_deviation_m'))
+        self.min_coverage = float(setting(config, 'route_analysis.min_coverage'))
         self.route_namer = RouteNamer(config)
         self.force_reanalysis = force_reanalysis
         
@@ -976,7 +977,7 @@ class RouteAnalyzer:
         """
         if self._enable_geocoding_override is not None:
             return self._enable_geocoding_override
-        return bool(self.config) and self.config.get('route_analysis.enable_geocoding', True)
+        return bool(self.config) and setting(self.config, 'route_analysis.enable_geocoding')
 
     def _start_background_geocoding(self, groups: List[RouteGroup], auto_approve: bool = False) -> None:
         """

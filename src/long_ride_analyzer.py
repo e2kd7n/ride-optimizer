@@ -27,6 +27,7 @@ import polyline
 
 from .data_fetcher import Activity, local_start_sort_key
 from .json_storage import secure_chmod
+from .config_schema import setting
 from .route_comparison import (
     COVERAGE_RADIUS_M, LONG_RIDE_DENSE_STEP_M, LONG_RIDE_SAMPLE_STEP_M,
     PreparedTrack, cluster_by_centres, coverage_bound_pairs, coverage_cells,
@@ -129,19 +130,19 @@ class LongRideAnalyzer:
         # max_p95_deviation_m. Unlike commutes, a long-ride variant (a longer
         # turnaround, a different few km) is still the route, so by default
         # only coverage decides.
-        p95 = config.get('long_rides.max_p95_deviation_m', None)
+        p95 = setting(config, 'long_rides.max_p95_deviation_m')
         self.max_p95_deviation_m = float(p95) if p95 is not None else None
-        self.min_coverage = float(config.get('long_rides.min_coverage', 0.9))
+        self.min_coverage = float(setting(config, 'long_rides.min_coverage'))
         # ... except that rides sharing a (non-generic) name only need this coverage.
-        self.name_min_coverage = float(config.get('long_rides.name_min_coverage', 0.75))
+        self.name_min_coverage = float(setting(config, 'long_rides.name_min_coverage'))
         # Coverage can't tell one lap from two, or a one-way ride from the
         # out-and-back on the same road: same-route rides must also be within
         # this length ratio.
-        self.max_length_ratio = float(config.get('long_rides.max_length_ratio', 1.5))
+        self.max_length_ratio = float(setting(config, 'long_rides.max_length_ratio'))
         # A ride is part of another when this share of it lies along the other
         # (and it's the shorter of the two).
-        self.contains_min_coverage = float(config.get('long_rides.contains_min_coverage', 0.9))
-        extra = config.get('long_rides.generic_names', None) or []
+        self.contains_min_coverage = float(setting(config, 'long_rides.contains_min_coverage'))
+        extra = setting(config, 'long_rides.generic_names') or []
         self.extra_generic_names = {normalize_name(n) for n in extra}
         self._similarity_cache: Dict[str, List[float]] = self._load_similarity_cache()
 
@@ -224,7 +225,7 @@ class LongRideAnalyzer:
                     continue
 
             # Apply distance filter (configurable, default > 15km for long rides)
-            min_distance = self.config.get('long_rides.min_distance_km', 15) * 1000
+            min_distance = setting(self.config, 'long_rides.min_distance_km') * 1000
             if activity.distance < min_distance:
                 continue
 

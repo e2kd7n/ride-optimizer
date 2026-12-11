@@ -28,8 +28,8 @@ def config_file(tmp_path):
             'client_secret': 'test_secret',
         },
         'route_analysis': {
-            'similarity_threshold': 0.85,
-            'min_routes': 3,
+            'min_coverage': 0.85,
+            'min_route_frequency': 3,
         },
         'units': {
             'system': 'imperial',
@@ -110,7 +110,7 @@ class TestConfigManagerSections:
         assert section['client_id'] == 'test_id'
         assert section['client_secret'] == 'test_secret'
 
-    def test_get_missing_section_returns_empty_dict(self, config_file):
+    def test_get_unknown_section_returns_empty_dict(self, config_file):
         cm = ConfigManager(config_file)
         assert cm.get_section('nonexistent') == {}
 
@@ -156,11 +156,12 @@ class TestConfigManagerLoadErrors:
         with pytest.raises(yaml.YAMLError):
             ConfigManager(str(bad_yaml))
 
-    def test_empty_yaml_loads_as_empty_dict(self, tmp_path):
+    def test_empty_yaml_loads_as_defaults(self, tmp_path):
+        from src.config_schema import defaults
         empty = tmp_path / 'empty.yaml'
         empty.write_text('')
         cm = ConfigManager(str(empty))
-        assert cm.get_all() == {}
+        assert cm.get_all() == defaults()
 
     @pytest.mark.parametrize('text', [
         'long_rides:\n  a: 1\nother: 2\nlong_rides:\n  b: 3\n',
@@ -175,8 +176,9 @@ class TestConfigManagerLoadErrors:
 
     def test_merge_key_override_allowed(self, tmp_path):
         f = tmp_path / 'merge.yaml'
-        f.write_text('base: &b\n  k: 1\n  j: 2\nderived:\n  <<: *b\n  k: 3\n')
-        assert ConfigManager(str(f)).get('derived') == {'k': 3, 'j': 2}
+        f.write_text('visualization:\n  route_weight:\n    <<: {optimal: 4, alternative: 2}\n'
+                     '    optimal: 6\n')
+        assert ConfigManager(str(f)).get('visualization.route_weight') == {'optimal': 6, 'alternative': 2}
 
     def test_shipped_config_loads(self):
         assert ConfigManager('config/config.yaml').get('long_rides.min_distance_km') is not None

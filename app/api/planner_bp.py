@@ -21,6 +21,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from app.extensions import limiter
 from src.config_manager import ConfigManager
+from src.config_schema import setting
 from src.secure_logger import SecureLogger
 
 logger = SecureLogger(__name__)
@@ -36,17 +37,20 @@ MAX_BBOX_DEGREES = 0.5
 MAX_ROADLESS_BOXES = 16
 
 
-def _rate_limit(config_key: str, default: str):
+def _rate_limit(config_key: str):
     """Build a Flask-Limiter limit-string callable read from config.yaml.
 
     Flask-Limiter calls this per-request (not once at import time), so the
     exploration.* rate_limit_* config values can be tuned without touching
     code — matching the pattern for ors_max_wait_seconds/ors_timeout_seconds
     elsewhere in this config section — instead of being hardcoded decorator
-    arguments.
+    arguments. The default lives in src/config_schema.py (#687); an unknown
+    key raises here, at import, rather than silently falling back.
     """
+    setting(None, config_key)  # fail fast on a misspelled key
+
     def _get():
-        return ConfigManager.get_instance().get(config_key, default)
+        return setting(ConfigManager.get_instance(), config_key)
     return _get
 
 
@@ -181,7 +185,7 @@ def planner_analyze_ride():
 # ---------------------------------------------------------------------------
 
 @bp.route('/exploration/tiles')
-@limiter.limit(_rate_limit("exploration.rate_limit_tiles", "60 per minute"))
+@limiter.limit(_rate_limit("exploration.rate_limit_tiles"))
 def exploration_tiles():
     """Tile coverage within a bounding box, or all tiles if no bounds given."""
     from src.coverage_tracker import TILE_ZOOM, SQUADRATINHO_ZOOM
@@ -213,7 +217,7 @@ def exploration_tiles():
 
 
 @bp.route('/exploration/achievements')
-@limiter.limit(_rate_limit("exploration.rate_limit_tiles", "60 per minute"))
+@limiter.limit(_rate_limit("exploration.rate_limit_tiles"))
 def exploration_achievements():
     """The rider's current yard and übersquadrat at one zoom (#637),
     over the full ride history: 14 = yard / übersquadrat, 17 = yardinho /
@@ -237,7 +241,7 @@ def exploration_achievements():
 
 
 @bp.route('/exploration/roadless-tiles')
-@limiter.limit(_rate_limit("exploration.rate_limit_roadless", "20 per minute"))
+@limiter.limit(_rate_limit("exploration.rate_limit_roadless"))
 def exploration_roadless_tiles():
     """Tiles that fall inside open water (OSM `natural=water`, plus
     stitched multipolygon lakes such as the Great Lakes and sea coasts, #603) — used to keep
@@ -293,7 +297,7 @@ def exploration_roadless_tiles():
 
 
 @bp.route('/exploration/invalidate', methods=['POST'])
-@limiter.limit(_rate_limit("exploration.rate_limit_invalidate", "10 per minute"))
+@limiter.limit(_rate_limit("exploration.rate_limit_invalidate"))
 def exploration_invalidate():
     """Fully clear coverage caches, including the on-disk tile index — the
     explicit user-initiated "Clear Cache" action.
@@ -412,7 +416,7 @@ def _validate_route_polygon(polygon):
 
 
 @bp.route('/exploration/route', methods=['POST'])
-@limiter.limit(_rate_limit("exploration.rate_limit_route", "20 per minute"))
+@limiter.limit(_rate_limit("exploration.rate_limit_route"))
 def exploration_route():
     """Compute a road-following route via ORS for a given waypoint list."""
     svc = current_app.container.get_exploration_service()
@@ -452,7 +456,7 @@ def exploration_route():
 
 
 @bp.route('/exploration/verify-tiles', methods=['POST'])
-@limiter.limit(_rate_limit("exploration.rate_limit_verify", "30 per minute"))
+@limiter.limit(_rate_limit("exploration.rate_limit_verify"))
 def exploration_verify_tiles():
     """Check which planned tiles a route's actual polyline really crosses.
 
@@ -497,7 +501,7 @@ def exploration_verify_tiles():
 
 
 @bp.route('/exploration/new-tiles', methods=['POST'])
-@limiter.limit(_rate_limit("exploration.rate_limit_verify", "30 per minute"))
+@limiter.limit(_rate_limit("exploration.rate_limit_verify"))
 def exploration_new_tiles():
     """Find every tile a route's real polyline crosses that isn't already
     covered by a past activity (#493 follow-up).

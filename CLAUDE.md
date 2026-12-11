@@ -67,7 +67,7 @@ Flask dev config lives in `.flaskenv`. Encrypted OAuth tokens are auto-generated
 
 **Privacy:** `src/pii_sanitizer.py` redacts GPS coordinates, addresses, user IDs, and tokens from all logs. Cached GPS/location data (activity, weather, and route-similarity caches) is protected via OS file permissions rather than at-rest encryption — every cache writer must set 0o600 (owner read/write only), either automatically via `JSONStorage` or explicitly via `json_storage.secure_chmod()` for the few callers that still bypass it with a bare `json.dump()`. This was a deliberate choice over encrypting caches (`src/secure_cache.py`, removed as dead code) — see `GHSA-ffw6-3927-gq93`.
 
-**Config:** `config/config.yaml` controls optimization weights, feature flags, and location detection thresholds.
+**Config:** `config/config.yaml` controls optimization weights, feature flags, and location detection thresholds. It is validated at load against the typed marshmallow schema in `src/config_schema.py` (#687), which is also the one home of every default: an unknown or mistyped key stops startup with its dotted path, and code reads a value with `setting(config, 'section.key')` rather than `config.get(key, <inline default>)`. A new key goes in the schema first; a key nothing reads any more goes in `RETIRED_KEYS` (logged and dropped) so a deployed config that still has it keeps starting.
 
 ## Unexposed Backend Capabilities
 
