@@ -2900,6 +2900,42 @@ function formatTileBreakdown(claimed) {
     return `· ${parts.join(' · ')}`;
 }
 
+/**
+ * #640 — append a plotted route's yard / übersquadrat gain to its card's
+ * title line ("+57 yard · über 18→19"), for the zooms the grid toggle
+ * shows. Only plotted cards get one: the gain comes from the routed
+ * geometry's claimed tiles, measured by the server against the full ride
+ * history (the client's coverage is clipped to the fetched boxes, so a
+ * yard computed here would be wrong near their edges). Phase-1 previews
+ * show nothing rather than an estimate. Runs after the card is drawn;
+ * shows nothing when nothing grows or the request fails, and a re-plot
+ * (which rewrites the label) makes a late answer drop itself.
+ */
+async function showAchievementDelta(labelEl, claimed) {
+    const token = String((parseInt(labelEl.dataset.achievementSeq || '0', 10) || 0) + 1);
+    labelEl.dataset.achievementSeq = token;
+    const labelText = labelEl.textContent;
+    const mode = getCoverageMode();
+    const zooms = mode === 'both' ? [14, 17] : [parseInt(mode, 10)];
+    const tiles = claimed.filter(t => zooms.includes(t.zoom));
+    if (!tiles.length) return;
+    let res;
+    try {
+        res = await api.getAchievementDelta(tiles);
+    } catch (e) {
+        return;
+    }
+    if (labelEl.dataset.achievementSeq !== token || labelEl.textContent !== labelText) return;
+    if (!res || res.status !== 'success') return;
+    const delta = window.ExploreAchievements.formatDelta(res.achievementDelta, zooms);
+    if (!delta) return;
+    const span = document.createElement('span');
+    span.className = 'route-achievement';
+    span.title = delta.title;
+    span.textContent = ` · ${delta.text}`;
+    labelEl.appendChild(span);
+}
+
 async function plotRoadRoute(direction, route, targetDistanceKm, badgeEl) {
     // Phase 2 can take a dozen ORS calls. If the rider regenerates meanwhile,
     // this run's result must not be drawn into the new run's layers, and an
@@ -3171,6 +3207,8 @@ async function plotRoadRouteRun(direction, route, targetDistanceKm, badgeEl, run
             ? (unionMap.size === 0 ? ' · 0 new tiles reached' : ` ${formatTileBreakdown([...unionMap.values()])}`)
             : '';
         labelEl.textContent = `${routeDirLabel(route)} · ${parts.join(' / ')}${tilesSuffix}`;
+        // #640: yard / übersquadrat gain, fetched after the card is drawn.
+        if (verified && unionMap.size > 0) showAchievementDelta(labelEl, [...unionMap.values()]);
     }
 
     infoEl.innerHTML =

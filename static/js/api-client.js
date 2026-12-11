@@ -489,6 +489,22 @@ class APIClient {
     }
 
     /**
+     * How a plotted route's claimed tiles ([{x, y, zoom}]) would change the
+     * rider's yard and übersquadrat at each zoom, over the full ride history
+     * (#640). The first call after a restart may compute the achievements,
+     * hence the longer timeout (same as getAchievements).
+     */
+    async getAchievementDelta(tiles) {
+        return this.fetch('/exploration/achievement-delta', {
+            method: 'POST',
+            body: JSON.stringify({ tiles }),
+            timeoutMs: 30000,
+            // Read-only computation sent as POST: safe to retry (#671).
+            maxAttempts: this.retryAttempts,
+        });
+    }
+
+    /**
      * Forward-geocode a city/state or postal code to coordinates.
      */
     async geocodeLocation(query) {

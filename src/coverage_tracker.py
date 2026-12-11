@@ -162,8 +162,7 @@ def find_yard(tile_keys) -> List[str]:
     Must run over the *full* ridden-tile set, not a bbox slice of it: a
     neighbour outside the bbox would look uncollected, so the yard would
     shrink or vanish depending on the map view. Mirrors
-    ExploreRefine.findYard in static/js/explore-refine.js, which stays as
-    the client fallback for responses without this field.
+    ExploreRefine.findYard in static/js/explore-refine.js.
     """
     tiles = set()
     for key in tile_keys:
@@ -172,11 +171,21 @@ def find_yard(tile_keys) -> List[str]:
             tiles.add((int(x), int(y)))
         else:
             tiles.add((int(key[0]), int(key[1])))
-    interior = {
+    return sorted(f"{x},{y}" for x, y in _largest_group(_interior_tiles(tiles)))
+
+
+def _interior_tiles(tiles) -> Set[Tuple[int, int]]:
+    """The tiles of the (x, y) set `tiles` whose four N/E/S/W neighbours
+    are all in it too: the tiles a yard is made of."""
+    return {
         (x, y) for (x, y) in tiles
         if (x + 1, y) in tiles and (x - 1, y) in tiles
         and (x, y + 1) in tiles and (x, y - 1) in tiles
     }
+
+
+def _largest_group(interior) -> List[Tuple[int, int]]:
+    """The largest 4-connected group of `interior` tiles."""
     seen: Set[Tuple[int, int]] = set()
     best: List[Tuple[int, int]] = []
     # Sorted so a tie between equal-sized groups always picks the same one.
@@ -195,7 +204,7 @@ def find_yard(tile_keys) -> List[str]:
                     group.append(nb)
         if len(group) > len(best):
             best = group
-    return sorted(f"{x},{y}" for x, y in best)
+    return best
 
 
 #: Packs a tile (x, y) into one int64 for find_ubersquadrat: x * 2**20 + y.
@@ -277,6 +286,76 @@ def _tile_runs(tiles) -> List[List[int]]:
         else:
             runs.append([y, x, x])
     return runs
+
+
+def achievement_delta(index: dict, interior, yard_size: int, uber_n: int, claimed) -> dict:
+    """The yard size and übersquadrat side before and after a route claims
+    `claimed` (#640), without recomputing either over the full history.
+
+    `index` is a tile index (see _make_tile_index), `interior` its
+    _interior_tiles(), and `yard_size` / `uber_n` its current yard size and
+    übersquadrat side. `claimed` is any iterable of (x, y) tiles the route
+    crosses; tiles already collected are ignored.
+
+    Collecting tiles never takes a tile out of the interior or breaks a
+    square, so both values can only grow, and only next to the new tiles:
+    - Yard: the only new interior tiles are claimed tiles and their
+      neighbours. The new yard is the larger of the old one and the biggest
+      interior group holding a new interior tile (such a group may merge
+      old groups, the old yard included).
+    - Übersquadrat: a bigger square must hold a claimed tile, so when its
+      side is at most m + 1 it lies within m tiles of the claimed tiles'
+      bbox. Search that window; if the best square in it is wider than m a
+      bigger one may be clipped, so double m and search again.
+    """
+    tiles = index["tiles"]
+    added = {(int(x), int(y)) for x, y in claimed} - tiles
+    result = {
+        "yard": {"before": yard_size, "after": yard_size},
+        "ubersquadrat": {"before": uber_n, "after": uber_n},
+    }
+    if not added:
+        return result
+
+    def has(t):
+        return t in tiles or t in added
+
+    candidates = set(added)
+    for x, y in added:
+        candidates.update(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)))
+    new_interior = {
+        (x, y) for (x, y) in candidates
+        if (x, y) not in interior and has((x, y))
+        and has((x + 1, y)) and has((x - 1, y)) and has((x, y + 1)) and has((x, y - 1))
+    }
+    seen: Set[Tuple[int, int]] = set()
+    biggest = 0
+    for start in new_interior:
+        if start in seen:
+            continue
+        seen.add(start)
+        stack, size = [start], 0
+        while stack:
+            x, y = stack.pop()
+            size += 1
+            for nb in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if nb not in seen and (nb in interior or nb in new_interior):
+                    seen.add(nb)
+                    stack.append(nb)
+        biggest = max(biggest, size)
+    result["yard"]["after"] = max(yard_size, biggest)
+
+    xs = [x for x, _ in added]
+    ys = [y for _, y in added]
+    m = uber_n + 8
+    while True:
+        window = set(_tiles_in_range(index, min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m))
+        n, _ = find_ubersquadrat(window | added)
+        if n <= m:
+            break
+        m *= 2
+    result["ubersquadrat"]["after"] = max(uber_n, n)
+    return result
 
 
 #: Most tied übersquadrat corners an achievements response lists; the
@@ -968,7 +1047,8 @@ class CoverageTracker:
         # keyed by zoom. Avoids re-reading/re-parsing the on-disk index on every
         # request once a worker thread has built it once.
         self._tile_index_cache: Dict[int, dict] = {}
-        # zoom -> (tiles set the achievements were computed from, result).
+        # zoom -> (tiles set the achievements were computed from, result,
+        # interior tiles, index).
         # The index is copy-on-write (see _build_or_update_tile_index), so
         # an identity check on its tiles set says whether they're current.
         # The per-zoom locks keep the prewarm thread and a first request
@@ -1316,15 +1396,33 @@ class CoverageTracker:
         water exception, so neither is clipped to rideable tiles.
         """
         zoom = zoom or self.zoom
+        _, result, _, stale = self._achievements_state(zoom)
+        return {**result, "stale": stale}
+
+    def get_achievement_delta(self, zoom: int, claimed) -> dict:
+        """How a route claiming the (x, y) tiles `claimed` at `zoom` would
+        change the full-history yard and übersquadrat (#640):
+        {"yard": {"before", "after"}, "ubersquadrat": {"before", "after"}}.
+        Incremental over the cached achievements, so it costs milliseconds
+        rather than a full recompute per route."""
+        index, result, interior, _ = self._achievements_state(zoom)
+        return achievement_delta(
+            index, interior, result["yard"]["size"], result["ubersquadrat"]["n"], claimed,
+        )
+
+    def _achievements_state(self, zoom: int):
+        """(index, achievements, interior tiles, stale) for `zoom`, computed
+        once per tile-index version."""
         index, stale = self._get_tile_index_or_stale(zoom)
         tiles = index["tiles"]
         with self._achievements_locks.setdefault(zoom, threading.Lock()):
             cached = self._achievements_cache.get(zoom)
             if cached is not None and cached[0] is tiles:
-                return {**cached[1], "stale": stale}
+                return cached[3], cached[1], cached[2], stale
 
             start = time.monotonic()
-            yard = [tuple(map(int, k.split(","))) for k in find_yard(tiles)]
+            interior = _interior_tiles(tiles)
+            yard = _largest_group(interior)
             yard_s = time.monotonic() - start
             n, positions = find_ubersquadrat(tiles)
             result = {
@@ -1346,12 +1444,14 @@ class CoverageTracker:
                     "position_count": len(positions),
                 },
             }
-            self._achievements_cache[zoom] = (tiles, result)
+            # The interior tiles and the index (for its buckets) are kept
+            # for get_achievement_delta (#640).
+            self._achievements_cache[zoom] = (tiles, result, interior, index)
         logger.info(
             "Achievements (zoom=%d) computed in %.2fs (yard %.2fs): yard=%d, übersquadrat=%dx%d (%d positions), %d tiles",
             zoom, time.monotonic() - start, yard_s, len(yard), n, n, len(positions), len(tiles),
         )
-        return {**result, "stale": stale}
+        return index, result, interior, stale
 
     def get_tile_coverage(
         self,

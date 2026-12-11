@@ -394,6 +394,40 @@ class TestExplorationNewTilesAPI:
 
 
 @pytest.mark.unit
+class TestExplorationAchievementDeltaAPI:
+    """POST /api/exploration/achievement-delta (#640)."""
+
+    def test_reports_before_and_after_per_zoom(self, client):
+        response = client.post('/api/exploration/achievement-delta', json={
+            'tiles': [{'x': 4825, 'y': 6160, 'zoom': 14}, {'x': 38600, 'y': 49280, 'zoom': 17}],
+        })
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['status'] == 'success'
+        assert set(data['achievementDelta']) == {'14', '17'}
+        for delta in data['achievementDelta'].values():
+            assert set(delta) == {'yard', 'ubersquadrat'}
+            assert set(delta['yard']) == {'before', 'after'}
+            assert delta['ubersquadrat']['after'] >= delta['ubersquadrat']['before']
+
+    def test_missing_tiles_rejected(self, client):
+        response = client.post('/api/exploration/achievement-delta', json={})
+        assert response.status_code == 400
+
+    def test_bad_zoom_rejected(self, client):
+        response = client.post('/api/exploration/achievement-delta', json={
+            'tiles': [{'x': 1, 'y': 1, 'zoom': 15}],
+        })
+        assert response.status_code == 400
+
+    def test_out_of_range_tile_rejected(self, client):
+        response = client.post('/api/exploration/achievement-delta', json={
+            'tiles': [{'x': 2 ** 14, 'y': 1, 'zoom': 14}],
+        })
+        assert response.status_code == 400
+
+
+@pytest.mark.unit
 class TestExplorationBboxValidation:
     """Tests for #481 — bbox sanity checks on /api/exploration/tiles and
     /api/exploration/roadless-tiles. (/api/exploration/roads — the osmnx-based
