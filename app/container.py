@@ -12,6 +12,7 @@ Wave initialisation (parallel where dependencies allow):
 """
 
 from src.secure_logger import SecureLogger
+from src.config_schema import setting
 import threading
 from typing import Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -307,7 +308,7 @@ class ServiceContainer:
                 except (TypeError, ValueError) as exc:
                     raise ValueError(f"Invalid location coordinates in config: {exc}")
 
-            enable_weather = config.get('weather.enabled', True)
+            enable_weather = setting(config, 'weather.enabled')
             commute_service.initialize(
                 route_groups=route_groups,
                 home_location=home_location,

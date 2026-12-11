@@ -29,34 +29,10 @@ class TestEndToEndWorkflow:
     @pytest.fixture
     def mock_config(self, temp_dir):
         """Create mock configuration for testing."""
-        safe_dir = str(temp_dir).replace('\\', '/')
-        config_content = f"""
+        config_content = """
 strava:
   client_id: "test_client"
   client_secret: "test_secret"
-
-locations:
-  home:
-    lat: 41.8781
-    lon: -87.6298
-  work:
-    lat: 41.8819
-    lon: -87.6278
-
-analysis:
-  similarity_threshold: 0.85
-  min_commute_distance: 1.0
-  max_commute_distance: 50.0
-  n_workers: 1
-
-cache:
-  directory: "{safe_dir}/cache"
-  enabled: true
-  max_age_days: 7
-
-output:
-  directory: "{safe_dir}/output"
-  generate_pdf: false
 
 units:
   system: "metric"
@@ -369,14 +345,7 @@ class TestLongRidesWorkflow:
     @pytest.fixture
     def mock_config(self, tmp_path):
         """Create mock configuration."""
-        safe_dir = str(tmp_path).replace('\\', '/')
-        config_content = f"""
-cache:
-  directory: "{safe_dir}/cache"
-  enabled: true
-analysis:
-  min_long_ride_distance: 50.0
-  similarity_threshold: 0.85
+        config_content = """
 """
         config_file = tmp_path / "config.yaml"
         config_file.write_text(config_content)
@@ -496,17 +465,7 @@ class TestNextCommuteWorkflow:
     @pytest.fixture
     def mock_config(self, tmp_path):
         """Create mock configuration."""
-        safe_dir = str(tmp_path).replace('\\', '/')
-        config_content = f"""
-cache:
-  directory: "{safe_dir}/cache"
-locations:
-  home:
-    lat: 41.8781
-    lon: -87.6298
-  work:
-    lat: 41.8819
-    lon: -87.6278
+        config_content = """
 """
         config_file = tmp_path / "config.yaml"
         config_file.write_text(config_content)

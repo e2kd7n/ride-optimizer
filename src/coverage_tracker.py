@@ -26,6 +26,7 @@ import polyline as polyline_codec
 import requests
 
 from src.json_storage import secure_chmod
+from src.config_schema import setting
 
 logger = SecureLogger(__name__)
 
@@ -1036,7 +1037,7 @@ class CoverageTracker:
         # (source list, its rides) — the source list is replaced, not
         # mutated, when the file changes, so identity says it's current.
         self._rides_memo: Optional[Tuple[list, list]] = None
-        self.zoom = config.get("exploration.tile_zoom_level", TILE_ZOOM)
+        self.zoom = setting(config, 'exploration.tile_zoom_level')
         self.cache_dir = Path("data/cache")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         removed = self._sweep_legacy_coverage_tile_files()
@@ -1760,7 +1761,7 @@ class CoverageTracker:
             st = path.stat()
         except OSError:
             return None
-        ttl = int(self.config.get("exploration.water_polygon_cache_ttl_seconds", 0))
+        ttl = int(setting(self.config, 'exploration.water_polygon_cache_ttl_seconds'))
         age_s = time.time() - st.st_mtime
         if ttl > 0 and age_s > ttl:
             logger.info("Water polygon cache %s is %.0fs old (TTL %ds) — refetching", path, age_s, ttl)

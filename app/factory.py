@@ -76,6 +76,12 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_hops, x_proto=proxy_hops)
 
     # --- core config ---
+    # Load and validate config/config.yaml now (#687): an unknown or mistyped
+    # key stops startup here with a message naming it, rather than on
+    # whichever request first reads the config.
+    from src.config_manager import ConfigManager
+    ConfigManager.get_instance()
+
     app.config['JSON_SORT_KEYS'] = False
     app.config['SECRET_KEY'] = _load_or_create_secret_key()
     app.config.update(

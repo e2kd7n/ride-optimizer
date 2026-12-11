@@ -19,6 +19,7 @@ from flask import Blueprint, current_app, jsonify, request
 from app.extensions import limiter
 from app.jobs.job_state import claim_job, job_started
 from src.secure_logger import SecureLogger
+from src.config_schema import setting
 from src.sport_types import ACTIVITY_CLASSES, activity_class, has_plausible_speed, speed_rank_key
 
 logger = SecureLogger(__name__)
@@ -73,7 +74,7 @@ def _default_speed_mph():
     duration target to a distance budget when the rider has no ride history
     to average — e.g. the Explore page's duration-based route target."""
     from src.config_manager import ConfigManager
-    default_kmh = ConfigManager.get_instance().get('exploration.default_speed_kmh', 18)
+    default_kmh = setting(ConfigManager.get_instance(), 'exploration.default_speed_kmh')
     return round(default_kmh * 0.621371, 1)
 
 

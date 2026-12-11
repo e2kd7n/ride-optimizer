@@ -12,6 +12,7 @@ from geopy.geocoders import Nominatim
 from geopy.exc import GeocoderServiceError, GeocoderTimedOut, GeocoderUnavailable
 
 from src.config_manager import ConfigManager
+from src.config_schema import setting
 
 logger = SecureLogger(__name__)
 
@@ -58,8 +59,8 @@ class GeocodingService:
 
     def __init__(self):
         self.config = ConfigManager.get_instance()
-        timeout = self.config.get('route_naming.geocoder_timeout', 10)
-        user_agent = self.config.get('route_naming.geocoder_user_agent', 'strava_commute_analyzer')
+        timeout = setting(self.config, 'route_naming.geocoder_timeout')
+        user_agent = setting(self.config, 'route_naming.geocoder_user_agent')
         self._geolocator = Nominatim(user_agent=user_agent, timeout=timeout)
 
     def geocode(self, query: str) -> Dict[str, Any]:

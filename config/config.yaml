@@ -1,3 +1,7 @@
+# Every key here is validated at startup against the typed schema in
+# src/config_schema.py, which also holds each setting's default (#687).
+# An unknown or misspelled key stops the app with a message naming it.
+
 strava:
   client_id: ${STRAVA_CLIENT_ID}
   client_secret: ${STRAVA_CLIENT_SECRET}
@@ -121,11 +125,6 @@ long_rides:
   search_radius_km: 5  # Radius to search for rides near clicked location
   default_target_duration_hours: 2.0  # Default target ride duration
   default_target_distance_km: 40  # Default target ride distance
-
-output:
-  report_directory: "output/reports"
-  map_filename: "route_map.html"
-  report_filename: "commute_analysis.html"
 
 units:
   system: "imperial"  # Options: "metric" or "imperial"

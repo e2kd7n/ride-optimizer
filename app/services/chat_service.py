@@ -23,6 +23,7 @@ from datetime import date
 from typing import Any, Dict, List, Optional
 
 from src.config_manager import ConfigManager
+from src.config_schema import setting
 from src.pii_sanitizer import sanitize_log_message
 from src.secure_logger import SecureLogger
 
@@ -74,18 +75,18 @@ class ChatService:
 
     def initialize(self) -> None:
         config = ConfigManager.get_instance()
-        self.model = config.get('chat.model', 'claude-sonnet-5-5')
-        self.max_tokens = int(config.get('chat.max_tokens', 16000))
-        self.effort = config.get('chat.effort', 'low')
-        self.max_tool_iterations = int(config.get('chat.max_tool_iterations', 6))
-        self.max_history_messages = int(config.get('chat.max_history_messages', 20))
-        self.use_fallbacks = bool(config.get('chat.fallbacks', True))
-        timeout = float(config.get('chat.timeout_seconds', 60))
+        self.model = setting(config, 'chat.model')
+        self.max_tokens = int(setting(config, 'chat.max_tokens'))
+        self.effort = setting(config, 'chat.effort')
+        self.max_tool_iterations = int(setting(config, 'chat.max_tool_iterations'))
+        self.max_history_messages = int(setting(config, 'chat.max_history_messages'))
+        self.use_fallbacks = bool(setting(config, 'chat.fallbacks'))
+        timeout = float(setting(config, 'chat.timeout_seconds'))
         self.timeout = timeout
         # Overall wall-clock budget for one question across every tool-loop
         # pass. Without it, 7 passes x 60 s x 2 attempts could hold one of
         # gunicorn's four threads for about 14 minutes.
-        self.total_timeout = float(config.get('chat.total_timeout_seconds', 150))
+        self.total_timeout = float(setting(config, 'chat.total_timeout_seconds'))
 
         api_key = os.getenv('ANTHROPIC_API_KEY')
         if not api_key:

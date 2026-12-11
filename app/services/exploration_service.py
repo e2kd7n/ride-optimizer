@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.config_manager import ConfigManager
+from src.config_schema import setting
 from src.coverage_tracker import CoverageTracker
 from src.json_storage import secure_chmod
 
@@ -116,7 +117,7 @@ class ExplorationService:
         # they just queued behind each other for no benefit. A semaphore sized
         # to leave thread headroom (default 2 of GUNICORN_THREADS=4) keeps the
         # starvation protection while letting that concurrency actually help.
-        max_concurrent = int(self.config.get("exploration.ors_max_concurrent_calls", 2))
+        max_concurrent = int(setting(self.config, 'exploration.ors_max_concurrent_calls'))
         self._route_semaphore = threading.Semaphore(max_concurrent)
         # Single-fire guard for start_prewarm() (#560) — a cold process
         # builds nothing at startup, so the first live request pays for a
@@ -561,8 +562,8 @@ class ExplorationService:
             ``distance_km``, ``duration_min``, ``surface_breakdown``.
         """
         profile = _SURFACE_TO_PROFILE.get(surface_preference, "cycling-regular")
-        api_key = self.config.get("ors.api_key", "")
-        ttl = int(self.config.get("exploration.route_cache_ttl_seconds", 600))
+        api_key = setting(self.config, 'ors.api_key') or ""
+        ttl = int(setting(self.config, 'exploration.route_cache_ttl_seconds'))
 
         exclude_tokens = frozenset(
             t.strip().lower() for t in (exclude or []) if isinstance(t, str) and t.strip()
@@ -580,7 +581,7 @@ class ExplorationService:
         # only 4 threads (gunicorn.conf.py), a couple of concurrent
         # point-to-point requests were enough to starve the whole app for
         # every user, not just the one waiting on ORS.
-        max_wait = float(self.config.get("exploration.ors_max_wait_seconds", 40))
+        max_wait = float(setting(self.config, 'exploration.ors_max_wait_seconds'))
         if deadline is None:
             deadline = time.monotonic() + max_wait
 
@@ -744,7 +745,7 @@ class ExplorationService:
         # byte-identical to before (and to callers/mocks that predate it).
         extra_kwargs = {"avoid_polygons": self._fence_polygons(fence)} if fence else {}
 
-        timeout = int(self.config.get("exploration.ors_timeout_seconds", 15))
+        timeout = int(setting(self.config, 'exploration.ors_timeout_seconds'))
 
         def _budget_timeout() -> float:
             """Per-call timeout capped to whatever's left of the overall budget.

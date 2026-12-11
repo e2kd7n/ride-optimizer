@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from .route_analyzer import RouteGroup
 from .weather_fetcher import WeatherFetcher, WindImpactCalculator
 from .units import UnitConverter
+from .config_schema import setting
 
 logger = SecureLogger(__name__)
 
@@ -65,15 +66,15 @@ class NextCommuteRecommender:
         self.enable_weather = enable_weather
         
         # Initialize unit converter
-        unit_system = config.get('units.system', 'metric')
+        unit_system = setting(config, 'units.system')
         self.units = UnitConverter(unit_system)
         
         # Get weights from config
         self.weights = {
-            'time': config.get('optimization.weights.time', 0.35),
-            'distance': config.get('optimization.weights.distance', 0.25),
-            'safety': config.get('optimization.weights.safety', 0.25),
-            'weather': config.get('optimization.weights.weather', 0.15)
+            'time': setting(config, 'optimization.weights.time'),
+            'distance': setting(config, 'optimization.weights.distance'),
+            'safety': setting(config, 'optimization.weights.safety'),
+            'weather': setting(config, 'optimization.weights.weather')
         }
         
         # Initialize weather components

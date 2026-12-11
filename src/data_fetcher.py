@@ -22,6 +22,7 @@ from dataclasses import dataclass, asdict
 
 from src.secure_logger import SecureLogger
 from src.json_storage import JSONStorage, secure_chmod
+from src.config_schema import setting
 
 logger = SecureLogger(__name__)
 
@@ -410,7 +411,7 @@ class StravaDataFetcher:
             List of Activity objects
         """
         if limit is None:
-            limit = self.config.get('data_fetching.max_activities', 500)
+            limit = setting(self.config, 'data_fetching.max_activities')
         
         # Check cache first if enabled and no date filters specified
         if use_cache and not after and not before:
@@ -432,7 +433,7 @@ class StravaDataFetcher:
                     print("⚠️  CACHE EXPIRED")
                     print("="*70)
                     print(f"Cache age: {cache_age_days:.1f} days")
-                    print(f"Max cache age: {self.config.get('data_fetching.cache_duration_days', 7)} days")
+                    print(f"Max cache age: {setting(self.config, 'data_fetching.cache_duration_days')} days")
                     print("Fetching fresh data from Strava...")
                     print("="*70 + "\n")
                     logger.info(f"Cache expired (age: {cache_age_days:.1f} days), fetching from Strava")
@@ -676,7 +677,7 @@ class StravaDataFetcher:
             return False
 
         cache_time = datetime.fromisoformat(header['timestamp'])
-        cache_duration = timedelta(days=self.config.get('data_fetching.cache_duration_days', 7))
+        cache_duration = timedelta(days=setting(self.config, 'data_fetching.cache_duration_days'))
         
         return datetime.now() - cache_time < cache_duration
     
@@ -709,10 +710,10 @@ class StravaDataFetcher:
         Returns:
             Filtered list of Activity objects
         """
-        min_distance = self.config.get('route_filtering.min_distance_km', 2) * 1000  # Convert to meters
-        max_distance = self.config.get('route_filtering.max_distance_km', 30) * 1000
-        activity_types = self.config.get('route_filtering.activity_types', ['Ride', 'EBikeRide'])
-        exclude_virtual = self.config.get('route_filtering.exclude_virtual', True)
+        min_distance = setting(self.config, 'route_filtering.min_distance_km') * 1000  # Convert to meters
+        max_distance = setting(self.config, 'route_filtering.max_distance_km') * 1000
+        activity_types = setting(self.config, 'route_filtering.activity_types')
+        exclude_virtual = setting(self.config, 'route_filtering.exclude_virtual')
         
         # Commute name patterns
         commute_keywords = ['work', 'commute', 'to work', 'from work', 'home from work']
@@ -990,7 +991,7 @@ class StravaDataFetcher:
             Dict with 'new_total' (activities added) and 'pages' (API calls made).
         """
         if page_size is None:
-            page_size = self.config.get('data_fetching.backfill_page_size', 200)
+            page_size = setting(self.config, 'data_fetching.backfill_page_size')
 
         oldest_seen: Optional[datetime] = None
         total_new = 0

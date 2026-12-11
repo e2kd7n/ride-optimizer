@@ -13,11 +13,16 @@ Benefits:
 - Simpler function signatures
 - Consistent access pattern across the entire app
 
+The loaded file is validated against the typed schema in
+src/config_schema.py (#687), which also holds every default: an unknown key
+or a wrongly typed value raises ConfigValidationError at load.
+
 Usage:
     from src.config_manager import ConfigManager
-    
+    from src.config_schema import setting
+
     config_mgr = ConfigManager.get_instance()
-    threshold = config_mgr.get('route_analysis.similarity_threshold', 0.85)
+    min_coverage = setting(config_mgr, 'route_analysis.min_coverage')
 
 Copyright (c) 2024-2026 e2kd7n
 Licensed under the MIT License - see LICENSE file for details.
@@ -28,6 +33,8 @@ import os
 from pathlib import Path
 from typing import Any, Optional, Dict
 import yaml
+
+from src.config_schema import ConfigValidationError, validate_config  # noqa: F401 (re-exported)
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -112,7 +119,8 @@ class ConfigManager:
 
         Raises:
             FileNotFoundError: If config file does not exist
-            yaml.YAMLError: If config file has invalid YAML syntax
+            yaml.YAMLError: If config file has invalid YAML syntax or a duplicate key
+            ConfigValidationError: If the config does not match src/config_schema.py
         """
         load_dotenv()
         # Runtime overrides written via the Settings UI (write_env() in
@@ -127,11 +135,12 @@ class ConfigManager:
 
         try:
             with open(self.config_file, 'r') as f:
-                self._config = yaml.load(f, Loader=_UniqueKeyLoader) or {}
-            self._config = self._replace_env_vars(self._config)
-            logger.info(f"Configuration loaded from {self.config_file}")
+                raw = yaml.load(f, Loader=_UniqueKeyLoader) or {}
         except yaml.YAMLError as e:
             raise yaml.YAMLError(f"Invalid YAML in {self.config_file}: {e}")
+        # Assign only once valid, so a failed reload() keeps the last good config.
+        self._config = validate_config(self._replace_env_vars(raw), source=str(self.config_file))
+        logger.info(f"Configuration loaded from {self.config_file}")
 
     def _replace_env_vars(self, config: Any) -> Any:
         """Replace ${VAR_NAME} placeholders with environment variable values."""
@@ -164,7 +173,7 @@ class ConfigManager:
         
         Supports nested access via dot notation. For example:
         - 'strava.client_id' accesses config['strava']['client_id']
-        - 'route_analysis.similarity_threshold' accesses config['route_analysis']['similarity_threshold']
+        - 'route_analysis.min_coverage' accesses config['route_analysis']['min_coverage']
         
         Args:
             key: Configuration key using dot notation
@@ -175,7 +184,7 @@ class ConfigManager:
             
         Example:
             >>> config_mgr = ConfigManager.get_instance()
-            >>> threshold = config_mgr.get('route_analysis.similarity_threshold', 0.85)
+            >>> min_coverage = config_mgr.get('route_analysis.min_coverage')
             >>> client_id = config_mgr.get('strava.client_id')
         """
         keys = key.split('.')
@@ -205,7 +214,7 @@ class ConfigManager:
             
         Example:
             >>> config_mgr = ConfigManager.get_instance()
-            >>> config_mgr.set('route_analysis.similarity_threshold', 0.90)
+            >>> config_mgr.set('route_analysis.min_coverage', 0.90)
         """
         keys = key.split('.')
         current = self._config
@@ -315,6 +324,6 @@ def load_config(config_file: str = 'config/config.yaml') -> ConfigManager:
         
     Example:
         >>> config = load_config('config/config.yaml')
-        >>> threshold = config.get('route_analysis.similarity_threshold')
+        >>> min_coverage = config.get('route_analysis.min_coverage')
     """
     return ConfigManager.get_instance(config_file)
