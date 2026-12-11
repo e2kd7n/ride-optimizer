@@ -409,8 +409,7 @@ a {
 
 /* Lift only cards you can actually click — a static card that rises under
    the pointer reads as a control and breaks the calm-display rule. */
-a.card:hover,
-.card-interactive:hover {
+a.card:hover {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
 }
 
@@ -676,24 +675,6 @@ footer {
     box-shadow: 0 2px 4px rgba(var(--accent-rgb), 0.2);
 }
 
-.route-card-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: start;
-    margin-bottom: var(--space-2);
-}
-
-.route-card-title {
-    font-weight: 600;
-    font-size: var(--font-size-base);
-    color: var(--dark-gray);
-    margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 100%;
-}
-
 /* Route name in library cards - proper truncation */
 .route-library-card .h5 {
     overflow: hidden;
@@ -702,39 +683,11 @@ footer {
     max-width: 100%;
 }
 
-.route-card-stats {
-    display: flex;
-    gap: var(--space-4);
-    margin-bottom: var(--space-2);
-}
-
-.route-stat {
-    display: flex;
-    flex-direction: column;
-}
-
-.route-stat-label {
-    font-size: var(--font-size-xs);
-    color: var(--ink-soft);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-}
-
-.route-stat-value {
-    font-family: var(--font-numeric);
-    font-size: var(--font-size-md);
-    line-height: 1.2;
-    font-weight: 600;
-    color: var(--dark-gray);
-    font-variant-numeric: tabular-nums;
-}
-
 /* ===== Weather Display ===== */
 .weather-icon {
     font-size: var(--font-size-display);
     color: var(--info-color);
 }
-
 
 /* ===== Responsive Design (Mobile First) ===== */
 
@@ -757,22 +710,12 @@ footer {
         font-size: var(--font-size-lg);
     }
 
-    .route-card-stats {
-        flex-direction: column;
-        gap: var(--space-2);
-    }
-
     .table-responsive {
         font-size: var(--font-size-sm);
     }
 
     .navbar-brand {
         font-size: var(--font-size-base);
-    }
-
-    .home-recent-routes {
-        height: auto;
-        max-height: 592px;
     }
 
     .toast-item {
@@ -795,10 +738,6 @@ footer {
         padding: var(--space-1);
     }
 
-    .route-card-compact-metrics {
-        flex-direction: column;
-    }
-
     .stat-card .stat-value,
     .stat-card h3 {
         font-size: var(--font-size-base);
@@ -818,10 +757,7 @@ footer {
     .container {
         max-width: 720px;
     }
-    
-    .route-card-stats {
-        gap: var(--space-5);
-    }
+
 }
 
 /* Extra large devices (large desktops, 992px and up) */
@@ -889,7 +825,7 @@ select:focus {
     footer {
         display: none;
     }
-    
+
     .card {
         box-shadow: none;
         border: 1px solid #dee2e6;
@@ -918,25 +854,6 @@ select:focus {
         opacity: 1;
         transform: translateY(0);
     }
-}
-
-/* ===== Loading States ===== */
-.loading-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background-color: rgba(255, 255, 255, 0.9);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 9999;
-}
-
-.loading-spinner {
-    width: 3rem;
-    height: 3rem;
 }
 
 /* ========================================
@@ -1059,73 +976,6 @@ tr:focus-visible {
     border-left: 4px solid var(--accent);
 }
 
-.route-card-compact-rank {
-    flex: 0 0 32px;
-    font-weight: bold;
-    color: var(--accent);
-    font-size: var(--font-size-base);
-}
-
-.route-card-compact-name {
-    flex: 1;
-    font-weight: 600;
-    color: var(--ink);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    padding-right: var(--space-2);
-}
-
-.route-card-compact-metrics {
-    display: flex;
-    gap: var(--space-2);
-    align-items: center;
-    font-size: var(--font-size-sm);
-    color: var(--ink-soft);
-    font-variant-numeric: tabular-nums;
-}
-
-.route-card-compact-metric {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    white-space: nowrap;
-}
-
-.route-card-compact-metric-icon {
-    font-size: 1em;
-}
-
-.route-card-compact-score {
-    font-weight: 600;
-    color: var(--accent);
-    font-variant-numeric: tabular-nums;
-}
-
-.route-card-compact-weather {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    padding: var(--space-1) var(--space-2);
-    border-radius: 4px;
-    font-size: var(--font-size-xs);
-}
-
-.route-card-compact-weather.favorable {
-    background-color: rgba(45, 122, 82, 0.13);
-    color: #1F5C3F;
-}
-
-.route-card-compact-weather.unfavorable {
-    background-color: rgba(196, 72, 58, 0.12);
-    color: #7A2A21;
-}
-
-.route-card-compact-weather.neutral {
-    background-color: rgba(201, 138, 29, 0.15);
-    color: #6E4C0F;
-}
-
 /* ===== Issue #248: Skeleton Loading States ===== */
 .skeleton {
     background: linear-gradient(90deg, var(--surface-2) 25%, var(--line) 50%, var(--surface-2) 75%);
@@ -1174,32 +1024,6 @@ tr:focus-visible {
     height: 16px;
 }
 
-.skeleton-map {
-    width: 100%;
-    height: var(--map-height-large);
-    border-radius: var(--space-2);
-    position: relative;
-    overflow: hidden;
-}
-
-.skeleton-map::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 64px;
-    height: 64px;
-    border: 4px solid var(--line);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: skeleton-map-spin 1s linear infinite;
-}
-
-@keyframes skeleton-map-spin {
-    to { transform: translate(-50%, -50%) rotate(360deg); }
-}
-
 .skeleton-weather {
     padding: var(--space-2);
     border-radius: 4px;
@@ -1222,65 +1046,6 @@ tr:focus-visible {
 .skeleton-weather-metric {
     width: 80px;
     height: 40px;
-}
-/* Additional skeleton loaders for statistics and tables */
-.skeleton-stat-card {
-    height: 120px;
-    border-radius: 16px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    padding: var(--space-3);
-    margin-bottom: var(--space-3);
-}
-
-.skeleton-stat-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    margin: 0 auto var(--space-2);
-}
-
-.skeleton-stat-value {
-    width: 80px;
-    height: 32px;
-    margin: 0 auto var(--space-2);
-}
-
-.skeleton-stat-label {
-    width: 96px;
-    height: 16px;
-    margin: 0 auto;
-}
-
-.skeleton-table {
-    background: var(--surface);
-    border-radius: 16px;
-    padding: var(--space-3);
-}
-
-.skeleton-table-row {
-    display: flex;
-    gap: var(--space-3);
-    padding: var(--space-2) 0;
-    border-bottom: 1px solid var(--line);
-}
-
-.skeleton-table-cell {
-    height: 16px;
-    border-radius: 4px;
-}
-
-.skeleton-table-cell:first-child {
-    flex: 0 0 40px;
-}
-
-.skeleton-table-cell:nth-child(2) {
-    flex: 2;
-}
-
-.skeleton-table-cell:nth-child(3),
-.skeleton-table-cell:nth-child(4) {
-    flex: 1;
 }
 
 /* Skeleton for recommendation cards */
@@ -1321,26 +1086,6 @@ tr:focus-visible {
     height: 16px;
 }
 
-/* Skeleton card components */
-.skeleton-card {
-    background: var(--surface);
-    border-radius: 16px;
-    padding: var(--space-4);
-    border: 1px solid var(--line);
-}
-
-.skeleton-card-header {
-    height: 24px;
-    border-radius: 4px;
-    margin-bottom: var(--space-3);
-}
-
-.skeleton-card-content {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-}
-
 .skeleton-card-line {
     height: 16px;
     border-radius: 4px;
@@ -1357,7 +1102,6 @@ tr:focus-visible {
 .skeleton-card-line.short {
     width: 50%;
 }
-
 
 /* ===== Issue #249: Toast Notification System ===== */
 .toast-container {
@@ -1556,7 +1300,7 @@ input[type="radio"] {
     .bottom-nav {
         display: flex !important;
     }
-    
+
     /* Add padding to main content to prevent overlap with bottom nav */
     main,
     .container-fluid {
@@ -1669,33 +1413,6 @@ input[type="radio"] {
     background: rgba(var(--accent-rgb), 0.08);
 }
 
-/* ===== Issue #239: Home Page Compact Layout (1024x768 optimization) ===== */
-.home-compact-info-bar {
-    display: flex;
-    gap: var(--space-3);
-    padding: var(--space-2) var(--space-3);
-    background: var(--accent);
-    color: var(--on-accent);
-    border-radius: 16px;
-    margin-bottom: var(--space-2);
-    height: 72px;
-    align-items: center;
-}
-
-
-.home-recent-routes {
-    height: 592px;
-    overflow-y: auto;
-}
-
-.home-recent-routes table {
-    font-size: var(--font-size-sm);
-}
-
-.home-recent-routes .route-row {
-    height: 56px;
-}
-
 /* ===== Performance-Optimized Animations ===== */
 @keyframes slideInLeft {
     from {
@@ -1739,32 +1456,21 @@ input[type="radio"] {
     }
 }
 
-
-/* ===== Conditions panel: collapse on mobile, expand on tap ===== */
-@media (max-width: 767.98px) {
-    .conditions-full-rows {
-        display: none;
-    }
-    .conditions-full-rows.conditions-rows-open {
-        display: block;
-    }
-}
-
 /* ===== Mobile Responsive Adjustments ===== */
 @media (max-width: 767.98px) {
     .bottom-nav {
         display: flex;
     }
-    
+
     /* Hide desktop navigation on mobile */
     .navbar.d-none.d-md-block {
         display: none !important;
     }
-    
+
     body {
         padding-bottom: 56px;
     }
-    
+
     .toast-container {
         bottom: 80px;
         left: 50%;
@@ -1772,25 +1478,19 @@ input[type="radio"] {
         transform: translateX(-50%);
         max-width: calc(100% - var(--space-5));
     }
-    
+
     .toast-item {
         min-width: 280px;
         width: 100%;
     }
-    
+
     .route-card-compact {
         height: auto;
         min-height: 56px;
         flex-wrap: wrap;
         padding: var(--space-2) var(--space-3);
     }
-    
-    .route-card-compact-metrics {
-        flex-wrap: wrap;
-        gap: var(--space-2);
-        margin-top: var(--space-1);
-    }
-    
+
     /* 48px comes from min-height; 16px vertical padding on top of it made
        every phone button 56px+ and swallowed .btn-sm entirely. */
     .btn,
@@ -1838,41 +1538,31 @@ input[type="radio"] {
         transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
     }
-    
+
     .skeleton {
         animation: none;
         background: var(--surface-2);
     }
 
-    .skeleton-map::after {
-        animation: none;
-        border-top-color: var(--line);
-    }
-    
-    .loading-spinner {
-        animation: none;
-        border-top-color: var(--accent);
-    }
-    
     .card,
     .next-commute-card,
     .modal,
     .tab-pane {
         animation: none;
     }
-    
+
     .route-row:hover,
     .next-commute-card:hover,
     .btn:active {
         transform: none;
     }
-    
+
     .toast-item {
         transition: none;
         transform: translateX(0);
         opacity: 1;
     }
-    
+
 }
 
 /* ===== Issue #68: Visual Hierarchy & Polish ===== */
@@ -1906,11 +1596,6 @@ h5.card-title {
     box-shadow: 0 4px 12px rgba(var(--accent-rgb), 0.2);
 }
 
-/* Score badge: flat cobalt (gradient text retired) */
-.route-card-compact-score {
-    color: var(--accent);
-}
-
 /* Route row hover: accent border, no sideways shift */
 .route-card-compact:hover {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
@@ -1928,7 +1613,6 @@ h5.card-title {
 @media (min-width: 768px) {
     .map-iframe { height: var(--map-height-large); }
 }
-
 
 /* ===== Map Route Tooltips ===== */
 /* Custom styling for route tooltips on hover */
@@ -2044,7 +1728,6 @@ h5.card-title {
     color: var(--ink-soft);
 }
 
-
 /* Workout option cards (#341) */
 .workout-options-row {
     display: flex;
@@ -2085,12 +1768,9 @@ h5.card-title {
     }
 }
 
-
 /* Dashboard mobile disclosure chevrons (Conditions summary, Route Status) —
    CSS-driven off aria-expanded so rotation can't desync from the ARIA state. */
-.conditions-chevron,
 .route-status-chevron { transition: transform 0.2s; }
-[aria-expanded="true"] .conditions-chevron,
 [aria-expanded="true"] .route-status-chevron { transform: rotate(180deg); }
 
 @media (max-width: 767.98px) {
@@ -2164,7 +1844,7 @@ h5.card-title {
 .chart-axis-label { font-size: 10px; margin-top: var(--space-1); text-align: center; }
 .text-case-normal { text-transform: none; letter-spacing: normal; font-weight: 400; }
 .table-header-muted { font-size: 10px; text-transform: uppercase; color: var(--color-text-muted); }
-.legend-swatch-caution { background: var(--verdict-warn); border-color: var(--verdict-warn); }
+
 .legend-swatch-good { background: var(--verdict-good); border-color: var(--verdict-good); }
 .border-currentcolor { border-color: currentColor; }
 /* Plain (non-!important) hidden state — JS toggles visibility afterward via
@@ -2209,7 +1889,7 @@ h5.card-title {
 .fs-065em { font-size: .65em; }
 .route-name-link { font-size: .875rem; cursor: pointer; }
 .route-meta-row { font-size: .78rem; padding-left: 1.65rem; }
-.uses-link-style { cursor: pointer; text-decoration: underline; text-decoration-style: dotted; }
+.uses-link-style { cursor: pointer; text-decoration: underline; text-decoration-style: dotted; background: none; border: 0; padding: 0; color: inherit; font: inherit; }
 .cursor-pointer { cursor: pointer; }
 .mt-4px { margin-top: 4px; }
 .opacity-90 { opacity: 0.9; }

@@ -145,6 +145,31 @@ test('refineRoute sweep stays within the distance budget instead of cascading', 
     assert.ok(out.stats.sweepRemaining > 0, 'big cluster reported as left');
 });
 
+test('refineRoute never exceeds the per-plot ORS call budget (#675)', async () => {
+    const holes = [];
+    for (let dx = 0; dx < 3; dx++) for (let dy = 1; dy <= 3; dy++) holes.push([ON.x + dx, ON.y - dy]);
+    const g = grid(holes);
+    const api = makeApi();
+    const out = await loadRefine(api)(LOOP, { targetKm: 11, mode: 'cap', surfacePref: 'any', grids: [g] });
+    assert.ok(api.calls.length <= 16, `calls ${api.calls.length}`);
+    assert.equal(out.stats.calls, api.calls.length);
+});
+
+test('refineRoute stops at a tight call budget, keeps its route and flags it (#675)', async () => {
+    const holes = [];
+    for (let dx = 0; dx < 3; dx++) for (let dy = 1; dy <= 3; dy++) holes.push([ON.x + dx, ON.y - dy]);
+    const g = grid(holes);
+    const api = makeApi();
+    const out = await loadRefine(api)(LOOP, { targetKm: 11, mode: 'cap', surfacePref: 'any', grids: [g], callBudget: 2 });
+    assert.ok(out.route, 'best route so far is kept');
+    assert.equal(api.calls.length, 2);
+    assert.equal(out.stats.budgetLimited, true);
+    // The sweep (a hard rule) got the calls instead of the optional stages.
+    assert.ok(out.stats.sweepAdded > 0, 'sweep ran within the budget');
+    assert.equal(out.stats.sweepRemaining, R.clusterSweepTargets(out.route.coordinates, [g]).length,
+        'cluster tiles left are still reported when the budget cuts the run short');
+});
+
 test('budgetSweepBatch takes whole clusters, best value first, within budget', () => {
     const wps = [pt(0, 0), pt(4, 0), pt(0, 0)];
     const mk = (comp, e, n) => ({ component: comp, lat: pt(e, n)[0], lon: pt(e, n)[1] });

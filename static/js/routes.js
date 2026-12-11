@@ -180,7 +180,7 @@
 
         try {
             state.mapInstance = L.map('routes-map').setView([39.8283, -98.5795], 4); // Neutral placeholder; fitBounds() re-centres on the routes once they load
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
                 maxZoom: 19
             }).addTo(state.mapInstance);
@@ -639,12 +639,12 @@
         }
     }
 
-    function navigateToRouteDetail(routeId, routeType) {
+    function routeDetailHref(routeId, routeType) {
         const params = new URLSearchParams({ id: routeId });
         if (routeType) {
             params.set('type', routeType);
         }
-        window.location.href = `/route-detail.html?${params.toString()}`;
+        return `/route-detail.html?${params.toString()}`;
     }
 
     function createRouteCard(route, mode = 'full') {
@@ -681,9 +681,11 @@
         card.className = 'card route-library-card';
         card.setAttribute('data-route-id', route.id);
         card.setAttribute('data-route-type', route.type || '');
-        card.setAttribute('tabindex', '0');
-        card.setAttribute('role', 'button');
-        card.setAttribute('aria-label', `${route.name} — ${window.formatDistance(route.distance)}`);
+        // #675: the card is a plain container, not role="button" — it holds
+        // its own controls (compare checkbox, details link, uses button), and
+        // interactive content nested inside a button is invalid and confusing
+        // to screen readers. Its primary action is the real "map" button
+        // below; clicking the card's background stays a mouse shortcut for it.
         card.style.transition = 'background-color 0.1s ease, border-color 0.15s ease';
 
         const isSelected = state.selectedForComparison.some(r => r.id === route.id);
@@ -716,6 +718,8 @@
         const terrainLabel = terrainMatch
             ? `<span title="Terrain">${terrainMatch[1]}</span>`
             : '';
+        const detailHref = escapeHtml(routeDetailHref(route.id, route.type));
+        const safeName = escapeHtml(route.name);
 
         card.innerHTML = `
             <div class="card-body py-2 px-3">
@@ -727,66 +731,45 @@
                                title="Compare">
                         <label class="form-check-label small text-muted" for="compare-${route.id}">Compare</label>
                     </div>
-                    <span class="fw-semibold text-truncate flex-grow-1 route-name-link" title="${escapeHtml(route.name)}" data-route-link>
-                        ${favIcon}${plusBadge}${escapeHtml(route.name)}
-                    </span>
+                    <a class="fw-semibold text-truncate flex-grow-1 route-name-link text-reset text-decoration-none"
+                       href="${detailHref}" title="${safeName}" data-route-link>
+                        ${favIcon}${plusBadge}${safeName}
+                    </a>
                     ${diffBadge}${dirBadge}
+                    <button type="button" class="btn btn-sm btn-outline-secondary route-map-toggle flex-shrink-0 py-0 px-1"
+                            title="Show or hide on map" aria-label="Show or hide ${safeName} on the map">
+                        <i class="bi bi-map" aria-hidden="true"></i>
+                    </button>
                 </div>
                 <div class="d-flex align-items-center gap-3 mt-1 text-muted route-meta-row">
                     <span title="Distance"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> ${window.formatDistance(route.distance)}</span>
                     <span title="Duration"><i class="bi bi-clock" aria-hidden="true"></i> ${formatDuration(route.duration)}</span>
                     <span title="Elevation gain"><i class="bi bi-arrow-up" aria-hidden="true"></i> ${window.formatElevation(route.elevation_gain || route.elevation || 0)}</span>
                     ${terrainLabel}
-                    <span class="uses-link uses-link-style" role="button" tabindex="0" title="View activities" data-route-uses
-                          ><i class="bi bi-repeat" aria-hidden="true"></i> ${route.uses || 0}</span>
-                    <span class="ms-auto text-primary cursor-pointer" data-route-link title="View details">
+                    <button type="button" class="uses-link uses-link-style" title="View activities" data-route-uses
+                            aria-label="${route.uses || 0} uses — view activities"
+                          ><i class="bi bi-repeat" aria-hidden="true"></i> ${route.uses || 0}</button>
+                    <a class="ms-auto text-primary" href="${detailHref}" data-route-link title="View details"
+                       aria-label="View details for ${safeName}">
                         <i class="bi bi-arrow-right" aria-hidden="true"></i>
-                    </span>
+                    </a>
                 </div>
             </div>
         `;
 
         card.style.cursor = 'pointer';
-        // Moved off inline onclick="event.stopPropagation()" so CSP
-        // script-src can drop 'unsafe-inline' — #475.
-        card.querySelector('.compare-toggle').addEventListener('click', (e) => e.stopPropagation());
-        function handleCardActivation(e) {
-            if (e.target.closest('.compare-toggle') || e.target.closest('[data-route-link]') || e.target.closest('[data-route-uses]')) {
-                return;
-            }
+        // Background clicks toggle the route on the map; clicks on the
+        // card's own controls (links, buttons, the compare checkbox) do
+        // only their own thing. Keyboard users get the real buttons/links.
+        card.addEventListener('click', (e) => {
+            if (e.target.closest('a, button, input, label, .compare-toggle')) return;
             toggleRouteOnMap(route);
-        }
-        card.addEventListener('click', handleCardActivation);
-        card.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                handleCardActivation(e);
-            }
         });
-
-        // Add click handler for route details (but not on checkbox)
-        const linkElements = card.querySelectorAll('[data-route-link]');
-        linkElements.forEach(el => {
-            el.style.cursor = 'pointer';
-            el.addEventListener('click', (e) => {
-                e.stopPropagation(); // Prevent card click
-                navigateToRouteDetail(route.id, route.type);
-            });
-        });
+        card.querySelector('.route-map-toggle').addEventListener('click', () => toggleRouteOnMap(route));
 
         const usesLink = card.querySelector('[data-route-uses]');
         if (usesLink) {
-            function handleUsesClick(e) {
-                e.stopPropagation();
-                e.preventDefault();
-                showUsesModal(route);
-            }
-            usesLink.addEventListener('click', handleUsesClick);
-            usesLink.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    handleUsesClick(e);
-                }
-            });
+            usesLink.addEventListener('click', () => showUsesModal(route));
         }
 
         const checkbox = card.querySelector('.compare-checkbox');
