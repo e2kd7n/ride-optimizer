@@ -233,6 +233,24 @@ class ExplorationService:
             logger.error("Achievements failed: %s", exc, exc_info=True)
             return {"status": "error", "message": str(exc)}
 
+    def get_achievement_delta(self, tiles: List[Dict[str, int]]) -> Dict[str, Any]:
+        """How collecting `tiles` ([{x, y, zoom}], a plotted route's claimed
+        tiles) would change the full-history yard and übersquadrat at each
+        zoom present (#640). Computed against the full tile index, not the
+        client's viewport-clipped coverage, so it is exact near its edges."""
+        by_zoom: Dict[int, set] = {}
+        for t in tiles:
+            by_zoom.setdefault(t["zoom"], set()).add((t["x"], t["y"]))
+        try:
+            delta = {
+                str(zoom): self._tracker.get_achievement_delta(zoom, claimed)
+                for zoom, claimed in sorted(by_zoom.items())
+            }
+        except Exception as exc:
+            logger.error("Achievement delta failed: %s", exc, exc_info=True)
+            return {"status": "error", "message": str(exc)}
+        return {"status": "success", "achievementDelta": delta}
+
     def get_roadless_tiles(
         self,
         bounds,

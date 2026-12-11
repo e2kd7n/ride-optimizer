@@ -162,6 +162,12 @@
             float: none;
             margin: 0;
         }
+        /* A plotted route's yard / übersquadrat gain in its card title (#640):
+           a gain, so the theme's success token (legible in Day and Night). */
+        .route-achievement {
+            color: var(--success);
+            font-weight: 600;
+        }
         /* Candidate target zone (#529) — matches TILE_STYLE_CANDIDATE in explore.js */
         .legend-swatch-candidate {
             background: rgba(138, 143, 152, 0.12);

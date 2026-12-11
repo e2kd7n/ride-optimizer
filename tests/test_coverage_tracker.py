@@ -35,6 +35,8 @@ from src.coverage_tracker import (
     find_yard,
     find_ubersquadrat,
     _tile_runs,
+    _interior_tiles,
+    achievement_delta,
     TILE_ZOOM,
     SQUADRATINHO_ZOOM,
 )
@@ -575,6 +577,83 @@ class TestAchievements:
         tracker.get_achievements(TILE_ZOOM)
         tracker.invalidate_caches()
         assert TILE_ZOOM not in tracker._achievements_cache
+
+
+class TestAchievementDelta:
+    """Yard / übersquadrat gain from a route's claimed tiles (#640),
+    computed incrementally; checked against a full recompute."""
+
+    @staticmethod
+    def _full(tiles):
+        return len(find_yard(tiles)), find_ubersquadrat(tiles)[0]
+
+    def _delta(self, tiles, claimed):
+        tiles = {tuple(map(int, k.split(","))) if isinstance(k, str) else k for k in tiles}
+        index = _make_tile_index(set(), tiles)
+        yard, n = self._full(tiles)
+        return achievement_delta(index, _interior_tiles(tiles), yard, n, claimed)
+
+    def test_nothing_new_claimed(self):
+        tiles = _block(0, 0, 5, 5)
+        d = self._delta(tiles, [(1, 1), (2, 2)])  # already collected
+        assert d == {"yard": {"before": 9, "after": 9},
+                     "ubersquadrat": {"before": 5, "after": 5}}
+
+    def test_filling_a_hole_grows_both(self):
+        tiles = _block(0, 0, 7, 7) - {"3,3"}
+        d = self._delta(tiles, [(3, 3)])
+        assert d["yard"] == {"before": 20, "after": 25}
+        assert d["ubersquadrat"] == {"before": 3, "after": 7}
+
+    def test_extending_a_side(self):
+        d = self._delta(_block(0, 0, 5, 5), [(5, y) for y in range(5)])
+        assert d["yard"] == {"before": 9, "after": 12}
+        assert d["ubersquadrat"] == {"before": 5, "after": 5}
+
+    def test_bridging_two_yards_merges_them(self):
+        # Two 5x5 blocks with a one-tile-wide gap column between them.
+        tiles = _block(0, 0, 5, 5) | _block(6, 0, 5, 5)
+        d = self._delta(tiles, [(5, y) for y in range(5)])
+        assert d["yard"] == {"before": 9, "after": 27}
+        assert d["ubersquadrat"] == {"before": 5, "after": 5}
+
+    def test_big_square_needs_window_growth(self):
+        # A 30x30 block missing one column: the new square (30) is far
+        # wider than the first search margin (15 + 8).
+        tiles = _block(0, 0, 30, 30) - {f"15,{y}" for y in range(30)}
+        d = self._delta(tiles, [(15, y) for y in range(30)])
+        assert d["ubersquadrat"] == {"before": 15, "after": 30}
+        assert d["yard"]["after"] == 28 * 28
+
+    def test_matches_full_recompute_on_random_grids(self):
+        import random
+        for seed in range(150):
+            rnd = random.Random(seed)
+            tiles = {(rnd.randint(0, 12), rnd.randint(0, 12)) for _ in range(rnd.randint(0, 140))}
+            claimed = [(rnd.randint(0, 12), rnd.randint(0, 12)) for _ in range(rnd.randint(1, 25))]
+            d = self._delta(tiles, claimed)
+            yard, n = self._full(tiles | set(claimed))
+            assert d["yard"]["after"] == yard, seed
+            assert d["ubersquadrat"]["after"] == n, seed
+
+    def test_tracker_uses_full_index_and_cache(self, tmp_path):
+        config = MagicMock()
+        config.get = MagicMock(side_effect=lambda key, default=None: default)
+        t = CoverageTracker(config)
+        t.cache_dir = tmp_path
+        t._activities_cache = []
+        tiles = {tuple(map(int, k.split(","))) for k in _block(4800, 6100, 7, 7) - {"4803,6103"}}
+        t._tile_index_cache[TILE_ZOOM] = _make_tile_index(set(), tiles)
+        with patch("src.coverage_tracker.find_ubersquadrat", wraps=find_ubersquadrat) as spy:
+            t.get_achievements(TILE_ZOOM)
+            full_calls = spy.call_count
+            d = t.get_achievement_delta(TILE_ZOOM, [(4803, 6103)])
+            # One windowed search, not another full recompute of the cache.
+            assert spy.call_count == full_calls + 1
+            assert len(spy.call_args.args[0]) <= 49
+        assert d["yard"] == {"before": 20, "after": 25}
+        assert d["ubersquadrat"] == {"before": 3, "after": 7}
+        assert t.get_achievements(TILE_ZOOM)["yard"]["size"] == 20
 
 
 # ── CoverageTracker ─────────────────────────────────────────────

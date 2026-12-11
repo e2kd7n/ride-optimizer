@@ -80,3 +80,31 @@ test('sync keeps the last good data when a fetch fails', async () => {
     // Coverage without a version (an older server) is ignored.
     assert.equal(await A.sync([{ zoom: 14 }], api), false);
 });
+
+test('formatDelta shows only what grows, per shown zoom (#640)', () => {
+    const delta = {
+        14: { yard: { before: 399, after: 456 }, ubersquadrat: { before: 18, after: 19 } },
+        17: { yard: { before: 3555, after: 3555 }, ubersquadrat: { before: 18, after: 18 } },
+    };
+    const both = A.formatDelta(delta, [14, 17]);
+    assert.equal(both.text, '+57 yard · über 18→19');
+    assert.match(both.title, /Yard 399 → 456 tiles; Übersquadrat 18×18 → 19×19/);
+    assert.equal(A.formatDelta(delta, [17]), null); // nothing grows at z17
+    assert.equal(A.formatDelta(delta, [14]).text, '+57 yard · über 18→19');
+});
+
+test('formatDelta names squadratinho gains and reads string zoom keys', () => {
+    const delta = {
+        '17': { yard: { before: 10, after: 12 }, ubersquadrat: { before: 4, after: 4 } },
+        '14': { yard: { before: 5, after: 5 }, ubersquadrat: { before: 3, after: 4 } },
+    };
+    assert.equal(A.formatDelta(delta, [14, 17]).text, 'über 3→4 · +2 yardinho');
+    assert.equal(A.formatDelta(delta, [17]).text, '+2 yardinho');
+});
+
+test('formatDelta is null with no gains or no data', () => {
+    const flat = { 14: { yard: { before: 1, after: 1 }, ubersquadrat: { before: 2, after: 2 } } };
+    assert.equal(A.formatDelta(flat, [14]), null);
+    assert.equal(A.formatDelta(null, [14]), null);
+    assert.equal(A.formatDelta({}, [14, 17]), null);
+});

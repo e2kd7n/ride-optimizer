@@ -8,8 +8,11 @@
  * yard tile keys and the übersquadrat squares to draw, and fills the stats
  * line under the coverage legend.
  *
- * The pure helpers (runsToKeys, squareLatLngBounds, formatStats) are
- * exported for node tests; the rest needs a browser.
+ * It also formats a plotted route's yard / übersquadrat gain for its route
+ * card (formatDelta, #640).
+ *
+ * The pure helpers (runsToKeys, squareLatLngBounds, formatStats,
+ * formatDelta) are exported for node tests; the rest needs a browser.
  */
 (function (root) {
     'use strict';
@@ -53,6 +56,48 @@
             text += ` (+${others.toLocaleString()} other position${others === 1 ? '' : 's'})`;
         }
         return text;
+    }
+
+    // Short names for a route card's title line (#640), where the review
+    // asked for ~20 characters per zoom; the tooltip spells them out.
+    const SHORT_NAMES = {
+        14: { yard: 'yard', uber: 'über' },
+        17: { yard: 'yardinho', uber: 'überinho' },
+    };
+
+    /** A plotted route's yard / übersquadrat gain (#640) as card text, from
+     *  POST /api/exploration/achievement-delta's `achievementDelta`
+     *  ({"14": {yard: {before, after}, ubersquadrat: {before, after}}, ...}).
+     *  Only the zooms in `zooms` (the grid toggle) are shown. Returns
+     *  {text: "+57 yard · über 18→19", title: "<full sentence>"}, or null
+     *  when nothing grows — the card then shows nothing. */
+    function formatDelta(delta, zooms) {
+        if (!delta) return null;
+        const texts = [];
+        const titles = [];
+        for (const zoom of zooms) {
+            const d = delta[zoom] || delta[String(zoom)];
+            if (!d) continue;
+            const short = SHORT_NAMES[zoom] || SHORT_NAMES[14];
+            const names = NAMES[zoom] || NAMES[14];
+            const y = d.yard || {};
+            const u = d.ubersquadrat || {};
+            const yardGain = (y.after || 0) - (y.before || 0);
+            const uberGrows = (u.after || 0) > (u.before || 0);
+            if (yardGain > 0) {
+                texts.push(`+${yardGain.toLocaleString()} ${short.yard}`);
+                titles.push(`${names.yard} ${(y.before || 0).toLocaleString()} → ${y.after.toLocaleString()} tiles`);
+            }
+            if (uberGrows) {
+                texts.push(`${short.uber} ${u.before || 0}→${u.after}`);
+                titles.push(`${names.uber} ${u.before || 0}×${u.before || 0} → ${u.after}×${u.after}`);
+            }
+        }
+        if (!texts.length) return null;
+        return {
+            text: texts.join(' · '),
+            title: `Riding this road route would grow your ${titles.join('; ')}.`,
+        };
     }
 
     // ── Browser state ────────────────────────────────────────────────
@@ -145,7 +190,7 @@
     }
 
     const api = {
-        runsToKeys, squareLatLngBounds, formatStats,
+        runsToKeys, squareLatLngBounds, formatStats, formatDelta,
         sync, yardKeys, ubersquadratBounds, signature, renderStats,
         isShown: kind => show[kind], setShow,
     };

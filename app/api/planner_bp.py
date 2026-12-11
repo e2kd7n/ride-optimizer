@@ -12,6 +12,7 @@ Routes:
   POST /api/exploration/route
   POST /api/exploration/verify-tiles
   POST /api/exploration/new-tiles
+  POST /api/exploration/achievement-delta
   GET  /api/geocode
 """
 
@@ -522,6 +523,39 @@ def exploration_new_tiles():
 
     result = svc.find_new_tiles(coordinates)
     return jsonify(result), 200
+
+
+@bp.route('/exploration/achievement-delta', methods=['POST'])
+@limiter.limit(_rate_limit("exploration.rate_limit_verify", "30 per minute"))
+def exploration_achievement_delta():
+    """How a plotted route's claimed tiles would change the rider's yard and
+    übersquadrat (#640). Body: {tiles: [{x, y, zoom}]}, the tiles
+    /exploration/new-tiles reported for the routed geometry. Returns
+    {achievementDelta: {"14": {yard: {before, after}, ubersquadrat: {before,
+    after}}, "17": {...}}} for each zoom present, from the full tile index
+    rather than the client's viewport-clipped coverage. A separate call so
+    the route card renders without waiting for it."""
+    from src.coverage_tracker import TILE_ZOOM, SQUADRATINHO_ZOOM
+
+    data = request.get_json(silent=True) or {}
+    tiles = data.get('tiles')
+    if not isinstance(tiles, list) or len(tiles) < 1:
+        return jsonify({'status': 'error', 'message': 'tiles must be a non-empty list of {x, y, zoom}'}), 400
+    if len(tiles) > 20000:
+        return jsonify({'status': 'error', 'message': 'tiles list too large (max 20000)'}), 400
+    try:
+        tiles = [{'x': int(t['x']), 'y': int(t['y']), 'zoom': int(t['zoom'])} for t in tiles]
+    except (TypeError, ValueError, KeyError):
+        return jsonify({'status': 'error', 'message': 'each tile must have integer x, y, zoom'}), 400
+    allowed_zooms = (TILE_ZOOM, SQUADRATINHO_ZOOM)
+    if any(t['zoom'] not in allowed_zooms for t in tiles):
+        return jsonify({'status': 'error', 'message': f'zoom must be one of {allowed_zooms}'}), 400
+    if any(not (0 <= t['x'] < 2 ** t['zoom'] and 0 <= t['y'] < 2 ** t['zoom']) for t in tiles):
+        return jsonify({'status': 'error', 'message': 'tile x/y out of range for its zoom'}), 400
+
+    result = current_app.container.get_exploration_service().get_achievement_delta(tiles)
+    status_code = 200 if result.get('status') == 'success' else 500
+    return jsonify(result), status_code
 
 
 # ---------------------------------------------------------------------------
