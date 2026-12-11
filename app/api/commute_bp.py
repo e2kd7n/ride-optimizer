@@ -3,7 +3,6 @@
 Routes:
   GET /api/recommendation
   GET /api/commute
-  GET /api/commute/map
   GET /api/workout-options
 """
 
@@ -12,7 +11,6 @@ from typing import Dict, Any
 
 from flask import Blueprint, current_app, jsonify, request
 
-from src.folium_text import is_valid_nonce, stamp_csp_nonce
 from src.secure_logger import SecureLogger
 from src.weather_fetcher import WindImpactCalculator
 from app.extensions import limiter
@@ -452,72 +450,4 @@ def get_workout_options():
 
     except Exception as e:
         logger.error(f"Error getting workout options: {e}", exc_info=True)
-        return jsonify({'status': 'error', 'message': str(e)}), 500
-
-
-@bp.route('/commute/map')
-@limiter.limit("30 per minute")
-def get_commute_map():
-    """Get interactive map HTML showing both commute routes."""
-    container = current_app.container
-    container.initialise()
-
-    commute_service = container.commute_service
-    if commute_service is None:
-        return jsonify({'status': 'error', 'message': 'Commute is currently unavailable'}), 503
-
-    try:
-        from src.config_manager import ConfigManager
-        from src.location_finder import Location
-
-        to_work = commute_service.get_next_commute(direction='to_work')
-        to_home = commute_service.get_next_commute(direction='to_home')
-
-        routes = []
-        if to_work.get('status') == 'success':
-            to_work['direction'] = 'to_work'
-            routes.append(to_work)
-        if to_home.get('status') == 'success':
-            to_home['direction'] = 'to_home'
-            routes.append(to_home)
-
-        if not routes:
-            return jsonify({'status': 'error', 'message': 'No commute routes available'}), 404
-
-        home_location, work_location = container.repository.get_locations()
-
-        if home_location is None or work_location is None:
-            config = ConfigManager.get_instance()
-            try:
-                home_lat = config.get('location.home.latitude')
-                home_lon = config.get('location.home.longitude')
-                work_lat = config.get('location.work.latitude')
-                work_lon = config.get('location.work.longitude')
-                if None in (home_lat, home_lon, work_lat, work_lon):
-                    raise ValueError("Missing location coordinates in config")
-                home_location = Location(lat=float(home_lat), lon=float(home_lon), name="Home", activity_count=0)
-                work_location = Location(lat=float(work_lat), lon=float(work_lon), name="Work", activity_count=0)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"Invalid location coordinates in config: {exc}")
-
-        map_html = commute_service.generate_comparison_map(
-            routes=routes,
-            home_location=home_location,
-            work_location=work_location
-        )
-
-        if map_html:
-            # commute.js loads this into a blob: iframe that inherits the
-            # embedding page's CSP, so it sends that page's nonce; stamp it
-            # here on the real <script>/<style> tags (#681). Without a valid
-            # one the inline map code stays blocked by CSP.
-            nonce = request.args.get('nonce')
-            if is_valid_nonce(nonce):
-                map_html = stamp_csp_nonce(map_html, nonce)
-            return map_html, 200, {'Content-Type': 'text/html'}
-        else:
-            return jsonify({'status': 'error', 'message': 'Failed to generate map'}), 500
-
-    except Exception as e:
-        logger.error(f"Error generating commute map: {e}", exc_info=True)
         return jsonify({'status': 'error', 'message': str(e)}), 500

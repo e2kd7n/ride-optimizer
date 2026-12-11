@@ -169,7 +169,7 @@ Planned test coverage improvements:
 
 1. **legacy/optimizer.py** - Route optimization and scoring tests
 2. **weather_fetcher.py** - Weather API integration tests
-3. **visualizer.py** - Map generation tests
+3. **legacy/visualizer.py** - Map generation tests (legacy CLI only)
 4. **report_generator.py** - Report generation tests
 5. **Integration tests** - End-to-end workflow tests
 

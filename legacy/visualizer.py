@@ -1,28 +1,29 @@
 """
-Visualization module.
+Visualization module for the deprecated legacy CLI (python -m legacy.main).
 
-Generates interactive maps using Folium.
+Generates the CLI report's interactive maps using Folium. The web app draws
+its maps with Leaflet in the page instead (#678), so Folium is no longer in
+requirements.txt: install it by hand to use this module.
 
 Copyright (c) 2024-2026 e2kd7n
 Licensed under the MIT License - see LICENSE file for details.
 """
 
-from .secure_logger import SecureLogger
+from src.secure_logger import SecureLogger
 from typing import List, Dict, Optional, Tuple
 import math
-from .folium_text import folium_escape
+from legacy.folium_text import folium_escape
 
 import folium
 
-from .route_analyzer import RouteGroup
-from .location_finder import Location
-from .route_namer import RouteNamer
-from .units import UnitConverter
+from src.route_analyzer import RouteGroup
+from src.location_finder import Location
+from src.route_namer import RouteNamer
+from src.units import UnitConverter
 
 
-# Default Folium basemap. These maps are loaded into a blob: iframe (see
-# static/js/commute.js), which sends no Referer, so providers that require one
-# are out: tile.openstreetmap.org answers "403 Access blocked", and CartoDB
+# Default Folium basemap. These maps used to load in a blob: iframe in the web
+# app, which sends no Referer, so providers that require one were out: tile.openstreetmap.org answers "403 Access blocked", and CartoDB
 # Positron now answers "API KEY REQUIRED" to every keyless request. Esri's
 # light gray canvas is keyless, Referer-free, and the closest look to Positron.
 _ESRI_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/{}/MapServer/tile/{{z}}/{{y}}/{{x}}'

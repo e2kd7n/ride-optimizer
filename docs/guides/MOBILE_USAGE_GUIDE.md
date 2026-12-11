@@ -164,7 +164,7 @@ Maps shrink from their desktop height to the standard height on mobile:
 ```css
 @media (max-width: 767.98px) {
     .map-container,
-    .map-iframe,
+    .commute-map,
     #routes-map,
     #commute-map-container {
         height: var(--map-height-standard);   /* 400px */

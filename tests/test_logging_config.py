@@ -407,8 +407,8 @@ class TestGlobalPIISanitization:
     def test_plain_logger_coordinates_are_masked_in_main_log(self, temp_log_dir):
         setup_logging(log_dir=temp_log_dir, console_output=False)
 
-        # A module that never adopted SecureLogger, e.g. src/visualizer.py style.
-        plain_logger = logging.getLogger('src.visualizer')
+        # A module that never adopted SecureLogger, e.g. legacy/visualizer.py style.
+        plain_logger = logging.getLogger('legacy.visualizer')
         plain_logger.info("Created base map centered at (41.8781136, -87.6297982)")
 
         content = (Path(temp_log_dir) / 'ride_optimizer.log').read_text()

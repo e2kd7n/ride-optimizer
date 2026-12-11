@@ -60,7 +60,7 @@ route_groups = service.get_route_groups()
 initialize(route_groups, home_location, work_location, enable_weather=True)
 get_next_commute(direction=None) -> Dict[str, Any]
 get_workout_aware_commute(direction=None) -> Dict[str, Any]
-generate_comparison_map(routes, home_location, work_location) -> Optional[str]
+get_commute_map_data(routes, home_location, work_location) -> Dict[str, Any]  # /api/maps/commute JSON for Leaflet
 ```
 
 **Usage Example**:

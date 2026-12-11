@@ -19,9 +19,9 @@
 - **JSON Storage** (`data/*.json`) — persistent data storage without a database.
 
 **Design Principles:**
-- Sessions used for CSRF/CSP nonce plumbing, not user auth (still single-user, no login)
+- Sessions used for CSRF, not user auth (still single-user, no login)
 - CORS enabled for API endpoints
-- Lazy service initialization; `folium` is imported lazily inside functions that build maps rather than at module load, to keep it out of `sys.modules` at Flask startup on the Pi
+- Lazy service initialization; maps are drawn client-side with Leaflet from `/api/maps/*` JSON (the Folium commute map was removed in #678)
 - Optimized for Raspberry Pi deployment (gunicorn `gthread` worker, arm64-only container image)
 
 ### Web Application Structure
@@ -106,7 +106,9 @@ GET /api/status
 
 GET /api/maps/<page_type>
 # Returns map data for client-side rendering
-# page_type: 'dashboard' | 'commute' | 'planner' | 'route_detail'
+# page_type: 'dashboard' | 'commute' | 'planner' | 'route-detail'
+# 'commute' is the dashboard's commute map (static/js/commute.js): the next
+# to-work/to-home recommendations plus Home/Work pins with current weather
 # Query params (route_detail): route_id, route_type
 # Response: {status, center, zoom, routes, markers, layers}
 ```
@@ -452,10 +454,11 @@ Source of truth: `config/config.yaml` `optimization.weights` — see the full co
 
 ---
 
-## 6. Visualizer Module (`visualizer.py`)
+## 6. Visualizer Module (`legacy/visualizer.py`)
 
 ### Purpose
-Generate interactive maps using Folium.
+Generate the deprecated legacy CLI's interactive maps using Folium. The web app no longer
+uses it (its maps are Leaflet, #678), and `folium` is a manual install for the CLI.
 
 ### Key Functions
 
@@ -887,6 +890,7 @@ def test_full_workflow():
 > were dropped as hard dependencies (#498 Phase 2) — their sole consumer, `legacy/report_generator.py`,
 > already degrades gracefully without them, so they're now manual-install extras for CLI PDF export
 > only. `flask-sqlalchemy`/`sqlalchemy` were removed as unused dead weight from the same cleanup.
+> `folium` went the same way in #678: only the legacy CLI's `legacy/visualizer.py` uses it.
 
 ```
 stravalib>=0.10.0
@@ -894,7 +898,6 @@ pandas>=1.5.0
 numpy>=1.23.0
 scikit-learn>=1.1.0
 geopy>=2.3.0
-folium>=0.14.0          # lazily imported per-function, not at module load
 jinja2>=3.1.0
 pyyaml>=6.0
 python-dotenv>=0.21.0
