@@ -154,12 +154,25 @@
                             </div>
                             <div class="mb-2">
                                 <label class="form-label small mb-0" for="optimize-for-select">Optimize for</label>
-                                <select class="form-select form-select-sm" id="optimize-for-select" aria-label="Route optimization priority">
+                                <select class="form-select form-select-sm" id="optimize-for-select" aria-label="Route optimization priority"
+                                        aria-describedby="optimize-for-help">
                                     <option value="tiles" selected>Most new tiles</option>
                                     <option value="efficiency">Efficiency (new tiles/km)</option>
                                     <option value="frontier">Expand frontier</option>
                                     <option value="infill">Fill gaps near home</option>
+                                    <!-- #638 / #639: text follows the grid (…inho at zoom 17) — explore.js -->
+                                    <option value="grow_ubersquadrat">Grow übersquadrat</option>
+                                    <option value="grow_yard">Grow yard</option>
                                 </select>
+                                <div class="small text-muted mt-1" id="optimize-for-help"></div>
+                                <!-- Both-grid mode: which grid a grow mode targets (#638) -->
+                                <div class="btn-group objective-grid-toggle mt-2 d-none" role="group" id="objective-grid-toggle"
+                                     aria-label="Which grid to grow">
+                                    <input type="radio" class="btn-check" name="objective-grid" id="objective-grid-14" value="14" autocomplete="off" checked>
+                                    <label class="btn btn-sm btn-outline-secondary" for="objective-grid-14">Squadrats</label>
+                                    <input type="radio" class="btn-check" name="objective-grid" id="objective-grid-17" value="17" autocomplete="off">
+                                    <label class="btn btn-sm btn-outline-secondary" for="objective-grid-17">Squadratinhos</label>
+                                </div>
                             </div>
                             <div class="mb-2">
                                 <label class="form-label small mb-0" for="surface-preference-select">Surface</label>
@@ -196,6 +209,19 @@
                                 <span class="spinner-border spinner-border-sm text-primary d-none" id="worker-spinner" role="status" aria-hidden="true"></span>
                             </div>
                             <div class="text-muted small mt-1" id="worker-status"></div>
+                            <!-- Grow modes (#638, #639): the target before generating,
+                                 e.g. "19×19 needs 23 tiles · ~14 mi", with candidate cycling. -->
+                            <div class="objective-summary small mt-1 d-none" id="objective-summary">
+                                <button type="button" class="btn btn-outline-secondary objective-nav d-none" id="objective-prev"
+                                        aria-label="Previous candidate square">
+                                    <i class="bi bi-chevron-left" aria-hidden="true"></i>
+                                </button>
+                                <span class="objective-summary-text" id="objective-summary-text" aria-live="polite"></span>
+                                <button type="button" class="btn btn-outline-secondary objective-nav d-none" id="objective-next"
+                                        aria-label="Next candidate square">
+                                    <i class="bi bi-chevron-right" aria-hidden="true"></i>
+                                </button>
+                            </div>
                         </div>
 
                     </div>
@@ -229,6 +255,10 @@
                             <span class="d-inline-flex align-items-center gap-1">
                                 <span class="legend-swatch legend-swatch-ubersquadrat"></span>
                                 Übersquadrat (magenta square; dashed = übersquadratinho)
+                            </span>
+                            <span class="d-inline-flex align-items-center gap-1">
+                                <span class="legend-swatch legend-swatch-objective"></span>
+                                Grow target (square outline + missing tiles; teal = yard gain)
                             </span>
                             <span class="d-inline-flex align-items-center gap-1">
                                 <span class="legend-swatch legend-swatch-candidate"></span>
@@ -276,6 +306,7 @@
     <script src="{{ asset_url('/js/api-client.js') }}"></script>
     <script src="{{ asset_url('/js/explore-refine.js') }}"></script>
     <script src="{{ asset_url('/js/explore-achievements.js') }}"></script>
+    <script src="{{ asset_url('/js/explore-objectives.js') }}"></script>
     <script src="{{ asset_url('/js/explore.js') }}"></script>
     <script src="{{ asset_url('/js/mobile.js') }}"></script>
 

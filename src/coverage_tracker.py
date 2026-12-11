@@ -359,6 +359,126 @@ def achievement_delta(index: dict, interior, yard_size: int, uber_n: int, claime
     return result
 
 
+#: Most next-size squares one /ubersquadrat-candidates response lists (#638),
+#: and how many of those may be the n+2 lookahead size.
+_MAX_SQUARE_CANDIDATES = 40
+_MAX_LOOKAHEAD_CANDIDATES = 10
+#: Largest tile window (cells) the objective endpoints build a dense grid
+#: for. A 2° box at zoom 17 is about 750 x 1000 tiles.
+_MAX_OBJECTIVE_WINDOW_CELLS = 4_000_000
+
+
+def square_candidates(tiles, window, side: int, max_missing: int,
+                      limit: int = _MAX_SQUARE_CANDIDATES, centre=None) -> List[dict]:
+    """Every side×side square inside `window` that is missing at least one
+    and at most `max_missing` collected tiles (#638): the squares a ride
+    could complete to grow the übersquadrat to `side`.
+
+    `tiles` is an iterable of collected (x, y) tiles (anything outside the
+    window is ignored), `window` the inclusive tile range (min_x, min_y,
+    max_x, max_y). Counts come from a 2-D prefix sum over a dense bitmap of
+    the window, so this is O(window cells) and only ever runs on a bounded
+    window, never the whole history. The `limit` squares with the fewest
+    missing tiles are returned, ties broken by distance from `centre` (a
+    tile-space (x, y); the window's centre when None), as
+    {"side", "x", "y", "missing": [[x, y], ...], "missing_count"} with
+    (x, y) the top-left tile.
+
+    Water is not checked here: the client drops a square whose missing
+    tiles include open water, using the roadless runs it already has.
+    Mirrors ExploreObjectives.enumerateSquares in
+    static/js/explore-objectives.js.
+    """
+    min_x, min_y, max_x, max_y = window
+    w, h = max_x - min_x + 1, max_y - min_y + 1
+    if side < 1 or side > w or side > h or limit <= 0:
+        return []
+    grid = np.zeros((h, w), dtype=np.int32)
+    for x, y in tiles:
+        if min_x <= x <= max_x and min_y <= y <= max_y:
+            grid[y - min_y, x - min_x] = 1
+    prefix = np.zeros((h + 1, w + 1), dtype=np.int32)
+    prefix[1:, 1:] = grid.cumsum(axis=0).cumsum(axis=1)
+    m = side
+    counts = prefix[m:, m:] - prefix[:-m, m:] - prefix[m:, :-m] + prefix[:-m, :-m]
+    missing = m * m - counts
+    rows, cols = np.nonzero((missing > 0) & (missing <= max_missing))
+    if not len(rows):
+        return []
+    if centre is None:
+        centre = ((min_x + max_x + 1) / 2, (min_y + max_y + 1) / 2)
+    dist = np.hypot(cols + min_x + m / 2 - centre[0], rows + min_y + m / 2 - centre[1])
+    order = np.lexsort((dist, missing[rows, cols]))[:limit]
+    out = []
+    for i in order:
+        r, c = int(rows[i]), int(cols[i])
+        holes = np.argwhere(grid[r:r + m, c:c + m] == 0)
+        out.append({
+            "side": m,
+            "x": c + min_x,
+            "y": r + min_y,
+            "missing": [[int(dc) + c + min_x, int(dr) + r + min_y] for dr, dc in holes],
+            "missing_count": int(len(holes)),
+        })
+    return out
+
+
+def yard_components(index: dict, interior, yard, window) -> dict:
+    """The interior tiles (#639) inside `window` (inclusive tile range
+    (min_x, min_y, max_x, max_y)), labelled by their 4-connected interior
+    component, with every component's size over the *full* history.
+
+    That is everything a client needs to score yard growth exactly inside
+    the window: collecting tiles can only add interior tiles next to them,
+    and the new yard is the largest group those join, sized by the global
+    sizes reported here (a component that runs past the window edge still
+    counts whole). `yard` is the current yard's tile set, so the (largest)
+    yard component is never re-walked.
+
+    Returns {"yard_component": id or None, "components": [size of id 0,
+    size of id 1, ...], "interior_runs": [[y, x_start, x_end, id], ...]}
+    (rows sorted by y, x).
+    """
+    min_x, min_y, max_x, max_y = window
+    inside = sorted((t for t in _tiles_in_range(index, min_x, min_y, max_x, max_y) if t in interior),
+                    key=lambda t: (t[1], t[0]))
+    labels: Dict[Tuple[int, int], int] = {}
+    sizes: Dict[int, int] = {}
+    yard_id = None
+    for start in inside:
+        if start in labels:
+            continue
+        cid = len(sizes)
+        if start in yard:
+            yard_id = cid
+            sizes[cid] = len(yard)
+            for t in inside:
+                if t in yard:
+                    labels[t] = cid
+            continue
+        seen = {start}
+        stack = [start]
+        while stack:
+            x, y = stack.pop()
+            for nb in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if nb not in seen and nb in interior:
+                    seen.add(nb)
+                    stack.append(nb)
+        sizes[cid] = len(seen)
+        for t in inside:
+            if t in seen:
+                labels[t] = cid
+    runs: List[List[int]] = []
+    for (x, y) in inside:
+        cid = labels[(x, y)]
+        if runs and runs[-1][0] == y and runs[-1][2] == x - 1 and runs[-1][3] == cid:
+            runs[-1][2] = x
+        else:
+            runs.append([y, x, x, cid])
+    return {"yard_component": yard_id, "components": [sizes[i] for i in range(len(sizes))],
+            "interior_runs": runs}
+
+
 #: Most tied übersquadrat corners an achievements response lists; the
 #: count of all of them is reported separately.
 _MAX_UBERSQUADRAT_POSITIONS = 50
@@ -1397,7 +1517,7 @@ class CoverageTracker:
         water exception, so neither is clipped to rideable tiles.
         """
         zoom = zoom or self.zoom
-        _, result, _, stale = self._achievements_state(zoom)
+        _, result, _, stale, _ = self._achievements_state(zoom)
         return {**result, "stale": stale}
 
     def get_achievement_delta(self, zoom: int, claimed) -> dict:
@@ -1406,20 +1526,89 @@ class CoverageTracker:
         {"yard": {"before", "after"}, "ubersquadrat": {"before", "after"}}.
         Incremental over the cached achievements, so it costs milliseconds
         rather than a full recompute per route."""
-        index, result, interior, _ = self._achievements_state(zoom)
+        index, result, interior, _, _ = self._achievements_state(zoom)
         return achievement_delta(
             index, interior, result["yard"]["size"], result["ubersquadrat"]["n"], claimed,
         )
 
+    @staticmethod
+    def _check_window(window) -> None:
+        min_x, min_y, max_x, max_y = window
+        if max_x < min_x or max_y < min_y:
+            raise ValueError("empty tile window")
+        if (max_x - min_x + 1) * (max_y - min_y + 1) > _MAX_OBJECTIVE_WINDOW_CELLS:
+            raise ValueError("tile window too large")
+
+    def get_ubersquadrat_candidates(self, zoom: int, window, lookahead: bool = True,
+                                    centre=None) -> dict:
+        """The next-size übersquadrat squares a ride near `window` could
+        complete (#638), from the full tile index.
+
+        `window` is the inclusive tile range the rider can reach (the
+        loaded coverage area). Squares of side n + 1 (and n + 2 when
+        `lookahead`) are listed when their top-left lies within one side of
+        it, so a square straddling its edge still counts; the client drops
+        any whose missing tiles it can't reach or that are open water.
+        A square may hold at most max(2n + 1, 8) missing tiles for n + 1
+        (growing the current square in place needs exactly 2n + 1), and
+        proportionally more for n + 2.
+        """
+        index, result, _, stale, _ = self._achievements_state(zoom)
+        u = result["ubersquadrat"]
+        n = u["n"]
+        sides = [n + 1] + ([n + 2] if lookahead else [])
+        m_max = sides[-1]
+        min_x, min_y, max_x, max_y = window
+        grown = (min_x - m_max + 1, min_y - m_max + 1, max_x + m_max - 1, max_y + m_max - 1)
+        self._check_window(grown)
+        tiles = list(_tiles_in_range(index, *grown))
+        positions = [tuple(p) for p in u["positions"]]
+        candidates = []
+        for side in sides:
+            base = max(2 * n + 1, 8)
+            max_missing = base if side == n + 1 else 2 * base + 2
+            limit = _MAX_SQUARE_CANDIDATES if side == n + 1 else _MAX_LOOKAHEAD_CANDIDATES
+            for c in square_candidates(tiles, grown, side, max_missing, limit, centre):
+                c["contains_current"] = any(
+                    c["x"] <= px and px + n <= c["x"] + side and c["y"] <= py and py + n <= c["y"] + side
+                    for px, py in positions
+                ) if n else False
+                candidates.append(c)
+        return {
+            "zoom": zoom,
+            "achievements_version": result["achievements_version"],
+            "n": n,
+            "positions": u["positions"],
+            "window": list(grown),
+            "candidates": candidates,
+            "stale": stale,
+        }
+
+    def get_yard_components(self, zoom: int, window) -> dict:
+        """Interior tiles in `window` (inclusive tile range) labelled by
+        component, with full-history component sizes (#639); see
+        yard_components()."""
+        index, result, interior, stale, yard = self._achievements_state(zoom)
+        self._check_window(window)
+        comps = yard_components(index, interior, yard, window)
+        return {
+            "zoom": zoom,
+            "achievements_version": result["achievements_version"],
+            "yard_size": result["yard"]["size"],
+            "window": list(window),
+            "stale": stale,
+            **comps,
+        }
+
     def _achievements_state(self, zoom: int):
-        """(index, achievements, interior tiles, stale) for `zoom`, computed
-        once per tile-index version."""
+        """(index, achievements, interior tiles, stale, yard tiles) for
+        `zoom`, computed once per tile-index version."""
         index, stale = self._get_tile_index_or_stale(zoom)
         tiles = index["tiles"]
         with self._achievements_locks.setdefault(zoom, threading.Lock()):
             cached = self._achievements_cache.get(zoom)
             if cached is not None and cached[0] is tiles:
-                return cached[3], cached[1], cached[2], stale
+                return cached[3], cached[1], cached[2], stale, cached[4]
 
             start = time.monotonic()
             interior = _interior_tiles(tiles)
@@ -1446,13 +1635,15 @@ class CoverageTracker:
                 },
             }
             # The interior tiles and the index (for its buckets) are kept
-            # for get_achievement_delta (#640).
-            self._achievements_cache[zoom] = (tiles, result, interior, index)
+            # for get_achievement_delta (#640), the yard's tiles for
+            # get_yard_components (#639).
+            yard_set = frozenset(yard)
+            self._achievements_cache[zoom] = (tiles, result, interior, index, yard_set)
         logger.info(
             "Achievements (zoom=%d) computed in %.2fs (yard %.2fs): yard=%d, übersquadrat=%dx%d (%d positions), %d tiles",
             zoom, time.monotonic() - start, yard_s, len(yard), n, n, len(positions), len(tiles),
         )
-        return index, result, interior, stale
+        return index, result, interior, stale, yard_set
 
     def get_tile_coverage(
         self,

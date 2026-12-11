@@ -108,3 +108,21 @@ test('formatDelta is null with no gains or no data', () => {
     assert.equal(A.formatDelta(null, [14]), null);
     assert.equal(A.formatDelta({}, [14, 17]), null);
 });
+
+test('formatDelta can leave out the grow mode\'s own achievement (#638, #639)', () => {
+    const delta = { 14: { yard: { before: 412, after: 469 }, ubersquadrat: { before: 18, after: 19 } } };
+    assert.equal(A.formatDelta(delta, [14], { zoom: 14, kind: 'yard' }).text, 'über 18→19');
+    assert.equal(A.formatDelta(delta, [14], { zoom: 14, kind: 'uber' }).text, '+57 yard');
+    assert.equal(A.formatDelta(delta, [14], { zoom: 17, kind: 'yard' }).text, '+57 yard · über 18→19');
+});
+
+test('grow-mode card text (#638, #639)', () => {
+    assert.equal(A.formatUberProgress(19, 23, 23, 14), 'Completes 19×19 übersquadrat');
+    assert.equal(A.formatUberProgress(19, 12, 23, 14), '12 of 23 tiles toward 19×19');
+    assert.equal(A.formatUberProgress(9, 5, 5, 17), 'Completes 9×9 übersquadratinho');
+    assert.equal(A.formatYardChange(412, 469, 14), 'Yard 412 → 469 (+57)');
+    assert.equal(A.formatYardChange(30, 31, 17), 'Yardinho 30 → 31 (+1)');
+    assert.equal(A.formatSquareSummary({ side: 19, missingCount: 23 }, '14 mi'), '19×19 needs 23 tiles · ~14 mi');
+    assert.equal(A.formatSquareSummary({ side: 2, missingCount: 1 }, ''), '2×2 needs 1 tile');
+    assert.deepEqual([0, 1, 2, 3, 50].map(A.gainBucket), [0, 1, 1, 2, 2]);
+});

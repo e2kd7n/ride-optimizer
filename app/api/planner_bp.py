@@ -13,6 +13,8 @@ Routes:
   POST /api/exploration/verify-tiles
   POST /api/exploration/new-tiles
   POST /api/exploration/achievement-delta
+  GET  /api/exploration/ubersquadrat-candidates
+  GET  /api/exploration/yard-components
   GET  /api/geocode
 """
 
@@ -33,6 +35,11 @@ bp = Blueprint('planner', __name__, url_prefix='/api')
 # Matches what the Explore UI can realistically request on-screen; anything
 # larger risks a huge Overpass download / graph build (#481).
 MAX_BBOX_DEGREES = 0.5
+# Largest bbox span (degrees) for the yard / übersquadrat objective
+# endpoints (#638, #639). They only read the in-memory tile index (no
+# Overpass), and a long loop's reach area — the coverage area explore.js
+# loads, up to 3x3 boxes of 0.45° — is wider than MAX_BBOX_DEGREES.
+MAX_OBJECTIVE_BBOX_DEGREES = 2.0
 # Most bboxes one /exploration/roadless-tiles request may carry (#604) —
 # a 3x3 loop area grid fits easily; explore.js chunks a longer corridor.
 MAX_ROADLESS_BOXES = 16
@@ -55,7 +62,7 @@ def _rate_limit(config_key: str):
     return _get
 
 
-def _validate_bbox(south, west, north, east):
+def _validate_bbox(south, west, north, east, max_degrees=MAX_BBOX_DEGREES):
     """Return an error message string if the bbox is malformed or too large, else None."""
     # NaN compares False with everything, so without this check a NaN bbox
     # sailed through every test below (and could trigger an Overpass fetch).
@@ -67,8 +74,8 @@ def _validate_bbox(south, west, north, east):
         return 'south must be less than north'
     if west >= east:
         return 'west must be less than east'
-    if (north - south) > MAX_BBOX_DEGREES or (east - west) > MAX_BBOX_DEGREES:
-        return f'bounding box too large (max {MAX_BBOX_DEGREES} degrees per side)'
+    if (north - south) > max_degrees or (east - west) > max_degrees:
+        return f'bounding box too large (max {max_degrees} degrees per side)'
     return None
 
 
@@ -237,6 +244,71 @@ def exploration_achievements():
         }), 400
 
     result = current_app.container.get_exploration_service().get_achievements(zoom=zoom)
+    status_code = 200 if result.get('status') == 'success' else 500
+    return jsonify(result), status_code
+
+
+def _objective_window():
+    """(zoom, tile window, error response) from an objective endpoint's
+    zoom + south/west/north/east query args (#638, #639)."""
+    from src.coverage_tracker import TILE_ZOOM, SQUADRATINHO_ZOOM, lat_lon_to_tile
+
+    zoom = request.args.get('zoom', type=int)
+    if zoom not in (TILE_ZOOM, SQUADRATINHO_ZOOM):
+        return None, None, (jsonify({
+            'status': 'error',
+            'message': f'zoom must be {TILE_ZOOM} (squadrat) or {SQUADRATINHO_ZOOM} (squadratinho)',
+        }), 400)
+    box = [request.args.get(k, type=float) for k in ('south', 'west', 'north', 'east')]
+    if any(v is None for v in box):
+        return None, None, (jsonify({'status': 'error', 'message': 'south, west, north and east are required'}), 400)
+    error = _validate_bbox(*box, max_degrees=MAX_OBJECTIVE_BBOX_DEGREES)
+    if error:
+        return None, None, (jsonify({'status': 'error', 'message': error}), 400)
+    south, west, north, east = box
+    min_x, min_y = lat_lon_to_tile(north, west, zoom)
+    max_x, max_y = lat_lon_to_tile(south, east, zoom)
+    return zoom, (min_x, min_y, max_x, max_y), None
+
+
+@bp.route('/exploration/ubersquadrat-candidates')
+@limiter.limit(_rate_limit("exploration.rate_limit_tiles"))
+def exploration_ubersquadrat_candidates():
+    """Next-size übersquadrat squares a ride in a bbox could complete
+    (#638), from the full ride history: every (n+1)×(n+1) square (plus a
+    few n+2 lookahead ones) near the bbox with few tiles missing, fewest
+    missing first, each with its missing tiles. Optional lat/lon (the start
+    point) breaks ties by distance. Water is filtered client-side."""
+    from src.coverage_tracker import lat_lon_to_tile
+
+    zoom, window, error = _objective_window()
+    if error:
+        return error
+    centre = None
+    lat = request.args.get('lat', type=float)
+    lon = request.args.get('lon', type=float)
+    if lat is not None and lon is not None and math.isfinite(lat) and math.isfinite(lon) \
+            and -85 <= lat <= 85 and -180 <= lon <= 180:
+        centre = lat_lon_to_tile(lat, lon, zoom)
+    result = current_app.container.get_exploration_service().get_ubersquadrat_candidates(
+        zoom, window, centre=centre)
+    status_code = 200 if result.get('status') == 'success' else 500
+    return jsonify(result), status_code
+
+
+@bp.route('/exploration/yard-components')
+@limiter.limit(_rate_limit("exploration.rate_limit_tiles"))
+def exploration_yard_components():
+    """Yard data for scoring yard growth inside a bbox (#639): the
+    interior tiles there (all four neighbours collected) as run-length rows
+    `[[y, x_start, x_end, component], ...]`, every component's size over
+    the full history, and which one is the yard. The client scores marginal
+    gains and bridges from this plus its own coverage, so neither is wrong
+    where a component runs past the loaded area."""
+    zoom, window, error = _objective_window()
+    if error:
+        return error
+    result = current_app.container.get_exploration_service().get_yard_components(zoom, window)
     status_code = 200 if result.get('status') == 'success' else 500
     return jsonify(result), status_code
 

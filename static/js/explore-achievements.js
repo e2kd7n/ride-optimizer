@@ -9,7 +9,8 @@
  * line under the coverage legend.
  *
  * It also formats a plotted route's yard / übersquadrat gain for its route
- * card (formatDelta, #640).
+ * card (formatDelta, #640), and the "Grow übersquadrat" / "Grow yard" card
+ * badges and preview line (#638, #639).
  *
  * The pure helpers (runsToKeys, squareLatLngBounds, formatStats,
  * formatDelta) are exported for node tests; the rest needs a browser.
@@ -71,7 +72,7 @@
      *  Only the zooms in `zooms` (the grid toggle) are shown. Returns
      *  {text: "+57 yard · über 18→19", title: "<full sentence>"}, or null
      *  when nothing grows — the card then shows nothing. */
-    function formatDelta(delta, zooms) {
+    function formatDelta(delta, zooms, skip = null) {
         if (!delta) return null;
         const texts = [];
         const titles = [];
@@ -82,8 +83,11 @@
             const names = NAMES[zoom] || NAMES[14];
             const y = d.yard || {};
             const u = d.ubersquadrat || {};
-            const yardGain = (y.after || 0) - (y.before || 0);
-            const uberGrows = (u.after || 0) > (u.before || 0);
+            // A grow mode's own badge already shows its achievement (#638,
+            // #639), so `skip` ({zoom, kind: 'yard' | 'uber'}) leaves it out.
+            const skipped = (kind) => !!skip && skip.zoom === zoom && skip.kind === kind;
+            const yardGain = skipped('yard') ? 0 : (y.after || 0) - (y.before || 0);
+            const uberGrows = !skipped('uber') && (u.after || 0) > (u.before || 0);
             if (yardGain > 0) {
                 texts.push(`+${yardGain.toLocaleString()} ${short.yard}`);
                 titles.push(`${names.yard} ${(y.before || 0).toLocaleString()} → ${y.after.toLocaleString()} tiles`);
@@ -98,6 +102,47 @@
             text: texts.join(' · '),
             title: `Riding this road route would grow your ${titles.join('; ')}.`,
         };
+    }
+
+    // ── Grow modes (#638, #639) ──────────────────────────────────────
+
+    /** Display names for a zoom: {yard: 'Yard', uber: 'Übersquadrat'}. */
+    function names(zoom) {
+        return NAMES[zoom] || NAMES[14];
+    }
+
+    /** "Grow übersquadrat" route card badge: how much of the target square
+     *  a route claims — "Completes 19×19 übersquadrat" or "12 of 23 tiles
+     *  toward 19×19". */
+    function formatUberProgress(side, covered, total, zoom) {
+        if (total > 0 && covered >= total) {
+            return `Completes ${side}×${side} ${names(zoom).uber.toLowerCase()}`;
+        }
+        return `${covered} of ${total} tiles toward ${side}×${side}`;
+    }
+
+    /** "Grow yard" route card badge: "Yard 412 → 469 (+57)". */
+    function formatYardChange(before, after, zoom) {
+        const gain = after - before;
+        return `${names(zoom).yard} ${before.toLocaleString()} → ${after.toLocaleString()} (${gain >= 0 ? '+' : ''}${gain.toLocaleString()})`;
+    }
+
+    /** The line under Generate for a square candidate:
+     *  "19×19 needs 23 tiles · ~14 mi". `distanceText` is pre-formatted. */
+    function formatSquareSummary(candidate, distanceText) {
+        if (!candidate) return '';
+        const n = candidate.missingCount;
+        let text = `${candidate.side}×${candidate.side} needs ${n} tile${n === 1 ? '' : 's'}`;
+        if (distanceText) text += ` · ~${distanceText}`;
+        return text;
+    }
+
+    /** Yard gain bucket for the preview shading (#639): 0 none, 1 some
+     *  (+1..+2), 2 high (+3 or more). Three steps read better outdoors than
+     *  a gradient. */
+    function gainBucket(gain) {
+        if (!(gain > 0)) return 0;
+        return gain >= 3 ? 2 : 1;
     }
 
     // ── Browser state ────────────────────────────────────────────────
@@ -191,6 +236,7 @@
 
     const api = {
         runsToKeys, squareLatLngBounds, formatStats, formatDelta,
+        names, formatUberProgress, formatYardChange, formatSquareSummary, gainBucket,
         sync, yardKeys, ubersquadratBounds, signature, renderStats,
         isShown: kind => show[kind], setShow,
     };

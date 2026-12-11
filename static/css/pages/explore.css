@@ -168,6 +168,40 @@
             color: var(--success);
             font-weight: 600;
         }
+        /* Grow modes (#638, #639) — match OBJECTIVE_STYLES in explore.js:
+           identity magenta for the target square, as for the übersquadrat. */
+        .legend-swatch-objective {
+            background: rgba(168, 69, 126, 0.45);
+            border: 2px dashed #A8457E;
+        }
+        /* Both-grid toggle and candidate prev/next: 48px tap targets (grid contract). */
+        .objective-grid-toggle .btn {
+            min-height: 48px;
+            display: inline-flex;
+            align-items: center;
+        }
+        .objective-summary {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .objective-nav {
+            min-width: 48px;
+            min-height: 48px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .objective-summary-text {
+            font-weight: 600;
+        }
+        /* "+214 if bridged" labels on bridge paths (#639): numbers only. */
+        .leaflet-tooltip.objective-bridge-tooltip {
+            font-weight: 700;
+            color: #1F8A8A;
+            padding: 0 8px;
+        }
         /* Candidate target zone (#529) — matches TILE_STYLE_CANDIDATE in explore.js */
         .legend-swatch-candidate {
             background: rgba(138, 143, 152, 0.12);

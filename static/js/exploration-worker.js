@@ -26,10 +26,24 @@
  *       grids at once — each grid's zones are found independently (tile
  *       adjacency only makes sense within a single zoom's coordinate space),
  *       then the best zones from each are merged into one route per quadrant.
- *   - optimizeFor: 'tiles' | 'efficiency' | 'frontier' | 'infill'
+ *   - optimizeFor: 'tiles' | 'efficiency' | 'frontier' | 'infill' |
+ *       'grow_yard' | 'grow_ubersquadrat'
  *       'frontier' favors zones bordering mostly unexplored territory,
  *       pushing coverage outward; 'infill' favors zones tucked inside
- *       already-ridden coverage, closing gaps near home first.
+ *       already-ridden coverage, closing gaps near home first. Both are
+ *       generic heuristics that don't know the rider's actual yard (#639
+ *       kept them, with clearer help text); the two grow modes need
+ *       `objective`.
+ *   - objective: (#638, #639) the achievement a grow mode targets, scored by
+ *       the planner-agnostic functions in explore-objectives.js:
+ *       {kind: 'ubersquadrat', zoom, side, x, y, missing: [[x, y]]} — one
+ *       next-size square (top-left x, y); its missing tiles are a mandatory
+ *       target set, routed whole when the distance allows, otherwise as
+ *       many as fit;
+ *       {kind: 'yard', zoom, components} — `components` is the
+ *       /api/exploration/yard-components response for the coverage area;
+ *       targets are scored by marginal yard gain per km, bridges to other
+ *       clusters included, re-scored after every pick.
  *   - areaBounds: [south, west, north, east] | [[lat, lon], ...] | null
  *       (#491) — rider-drawn target area, a box or a polygon. When present,
  *       further restricts reachable tiles to those inside it, in addition to
@@ -54,10 +68,19 @@
  *       where other quadrants can hold genuinely distinct route options.
  *
  * Output messages (streamed):
- *   {type: 'route', route: {direction, waypoints, windLabel, stats}}  — one per generated route
+ *   {type: 'route', route: {direction, waypoints, windLabel, stats, objective?}}  — one per generated route
+ *       objective (grow modes): {kind: 'ubersquadrat', zoom, side, x, y,
+ *       missing, planned, total, complete} or {kind: 'yard', zoom, before,
+ *       after, bridges}; waypoints of a mandatory set carry mandatory: true
  *   {type: 'done', totalRoutes, stats}                     — sent once, after all routes
  *   {type: 'error', message}                                — fatal error
  */
+
+// Yard / übersquadrat objective functions (#638, #639), shared with the page
+// and the future own-router planner. Node tests put it on `self` instead.
+if (typeof self !== 'undefined' && !self.ExploreObjectives && typeof importScripts === 'function') {
+    importScripts('/js/explore-objectives.js?v=1');
+}
 
 // Echoed on every message so the page can drop results from a run it has
 // since abandoned (a regenerate while this run was still queued/streaming).
@@ -185,10 +208,16 @@ function scanGrid(coverageData, start, reachRadius, areaBounds, corridorConstrai
         buckets[quadrantFor(bearingDeg(start.lat, start.lon, t.lat, t.lon))].push(t);
     }
 
-    return { zoom, unvisited, reachableTiles, buckets, visitedSet };
+    // Loaded coverage area in tile coordinates (the grow modes stay inside
+    // it, since tile status outside is unknown).
+    const nw = latLonToTileXY(bounds[2], bounds[1], zoom);
+    const se = latLonToTileXY(bounds[0], bounds[3], zoom);
+    const tileRange = { minX: nw.x, maxX: se.x, minY: nw.y, maxY: se.y };
+
+    return { zoom, unvisited, reachableTiles, buckets, visitedSet, isRoadless, tileRange };
 }
 
-function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData, coverageDataSecondary, optimizeFor, corridorConstraint, areaBounds, windDirectionDeg, windSpeedKph, unitSystem, ptpEfficientKm, ptpWild, isPtpCorridor }) {
+function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData, coverageDataSecondary, optimizeFor, corridorConstraint, areaBounds, windDirectionDeg, windSpeedKph, unitSystem, ptpEfficientKm, ptpWild, isPtpCorridor, objective }) {
     const isRoundTrip = routeType === 'round_trip' || !end;
     // Default to 'loop' for round trips when the caller doesn't specify —
     // matches the pre-#489 behaviour of drawing from whichever quadrant the
@@ -200,6 +229,14 @@ function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData
     // use anything further out anyway.
     const reachBasisKm = (!isRoundTrip && ptpWild === false && ptpEfficientKm != null) ? ptpEfficientKm : distanceKm;
     const reachRadius = reachBasisKm / (isRoundTrip ? 4 : 3);
+
+    // #638: a chosen square's missing tiles are the whole target set, in
+    // place of the free-form zone pool, and make one route.
+    if (objective && objective.kind === 'ubersquadrat') {
+        const coverage = [coverageData, coverageDataSecondary].find(c => c && (c.zoom || 14) === objective.zoom);
+        if (!coverage) throw new Error('Coverage for the target grid is not loaded');
+        return optimizeUbersquadrat({ start, end, distanceKm, effectiveShape, coverage, objective });
+    }
 
     reportProgress('Scanning tile grid…');
     const primary = scanGrid(coverageData, start, reachRadius, areaBounds, corridorConstraint);
@@ -245,6 +282,14 @@ function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData
         ? [quadrantFor(bearingDeg(start.lat, start.lon, end.lat, end.lon))]
         : QUADRANTS;
 
+    // #639: score the objective grid's reachable tiles by yard gain once;
+    // each quadrant then picks from its share.
+    let yardPlan = null;
+    if (objective && objective.kind === 'yard') {
+        reportProgress('Scoring yard growth…');
+        yardPlan = prepareYardPlan(objective, grids);
+    }
+
     let totalRoutes = 0;
     relevantQuadrants.forEach((dir, i) => {
         reportProgress(`Optimizing ${dir} route (${i + 1}/${relevantQuadrants.length})…`);
@@ -265,23 +310,28 @@ function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData
         // with this quadrant's compass direction. Skip it instead.
         if (effectiveShape === 'loop' && grids.every(g => g.buckets[dir].length === 0)) return;
 
-        const pool = grids.flatMap(g => {
-            const bucketTiles = scanDirs.flatMap(d => g.buckets[d]);
-            const dirZones = floodFillZones(bucketTiles).map(z => ({
-                ...z,
-                distanceFromStart: haversineKm(start.lat, start.lon, z.centroid.lat, z.centroid.lon),
-            }));
-            const scored = scoreZones(dirZones, optimizeFor, g.visitedSet);
-            const penalised = applyOverlapPenalty(scored, start, g.visitedSet, g.zoom);
-            return penalised.slice(0, zoneCap).map(z => ({
-                ...z,
-                zoom: g.zoom,
-                point: bestCornerPoint(z.tiles, g.zoom, start.lat, start.lon),
-            }));
-        });
-        if (pool.length === 0) return;
-
-        const selected = constructInsertionTour(start, end, pool, distanceKm, optimizeFor, visitedSetsByZoom);
+        let pool, selected, objectiveInfo = null;
+        if (yardPlan) {
+            ({ pool, selected, objectiveInfo } = planYardTour(yardPlan, start, end, distanceKm, scanDirs));
+            if (pool.length === 0) return;
+        } else {
+            pool = grids.flatMap(g => {
+                const bucketTiles = scanDirs.flatMap(d => g.buckets[d]);
+                const dirZones = floodFillZones(bucketTiles).map(z => ({
+                    ...z,
+                    distanceFromStart: haversineKm(start.lat, start.lon, z.centroid.lat, z.centroid.lon),
+                }));
+                const scored = scoreZones(dirZones, optimizeFor, g.visitedSet);
+                const penalised = applyOverlapPenalty(scored, start, g.visitedSet, g.zoom);
+                return penalised.slice(0, zoneCap).map(z => ({
+                    ...z,
+                    zoom: g.zoom,
+                    point: bestCornerPoint(z.tiles, g.zoom, start.lat, start.lon),
+                }));
+            });
+            if (pool.length === 0) return;
+            selected = constructInsertionTour(start, end, pool, distanceKm, optimizeFor, visitedSetsByZoom);
+        }
         // Nothing in this direction was worth the ride — don't post an empty
         // tour: Phase 2 would route start→start and show a 0.0 mi "route".
         // (A point-to-point trip still has somewhere to go, so it's kept.)
@@ -344,6 +394,7 @@ function optimize({ start, end, distanceKm, mode, routeType, shape, coverageData
                 waypoints: ordered,
                 windLabel,
                 newTilesByZoom,
+                ...(objectiveInfo ? { objective: objectiveInfo } : {}),
                 stats: {
                     waypoints: ordered.length,
                     zones: selected.length,
@@ -933,6 +984,258 @@ function constructInsertionTour(start, end, candidates, distanceKm, optimizeFor,
     }
 
     return tour;
+}
+
+// ── Grow übersquadrat / Grow yard (#638, #639) ──────────────────
+//
+// What to target comes from the planner-agnostic objective functions in
+// explore-objectives.js; this section only turns targets into stops and
+// orders them (the part own-router will replace).
+
+// A mandatory set can hold more stops than a free-form tour: the backend
+// chunks long waypoint lists (/api/exploration/route takes up to 250).
+const MAX_MANDATORY_STOPS = 120;
+// Yard-gain tiles per quadrant turned into stops (highest gain first), and
+// bridges scored per run. Bounds worker CPU at zoom 17.
+const YARD_TILE_CAP = 400;
+const YARD_BRIDGE_LIMIT = 12;
+
+/**
+ * Group tiles into stops one waypoint can claim: tiles sharing a grid
+ * corner (up to 4), most-shared corners first. Each stop is
+ * {point, tiles, zoom}, the same shape as a tour zone. `tiles` are
+ * {key, x, y, lat, lon}.
+ */
+function cornerStops(tiles, zoom, from) {
+    const byCorner = new Map();
+    for (const t of tiles) {
+        for (const [cx, cy] of [[t.x, t.y], [t.x + 1, t.y], [t.x, t.y + 1], [t.x + 1, t.y + 1]]) {
+            const k = `${cx},${cy}`;
+            if (!byCorner.has(k)) byCorner.set(k, []);
+            byCorner.get(k).push(t);
+        }
+    }
+    const order = [...byCorner.values()].sort((a, b) => b.length - a.length ||
+        haversineKm(from.lat, from.lon, a[0].lat, a[0].lon) - haversineKm(from.lat, from.lon, b[0].lat, b[0].lon));
+    const taken = new Set();
+    const stops = [];
+    for (const group of order) {
+        const live = group.filter(t => !taken.has(t.key));
+        if (live.length === 0) continue;
+        live.forEach(t => taken.add(t.key));
+        stops.push({ point: bestCornerPoint(live, zoom, from.lat, from.lon), tiles: live, zoom });
+    }
+    return stops;
+}
+
+/** Tile objects for [[x, y]] pairs at `zoom`. */
+function tileObjects(pairs, zoom) {
+    return pairs.map(([x, y]) => ({ key: `${x},${y}`, x, y, lat: tileCenterLat(y, zoom), lon: tileCenterLon(x, zoom) }));
+}
+
+/** `stops` inserted one by one at their cheapest positions in `tour`
+ *  (a stop list between start and closePoint). Returns {tour, addedKm}. */
+function insertStops(tour, stops, start, closePoint) {
+    const out = tour.slice();
+    let added = 0;
+    for (const s of stops) {
+        let bestPos = 0, bestCost = Infinity;
+        for (let pos = 0; pos <= out.length; pos++) {
+            const prev = pos === 0 ? start : out[pos - 1].point;
+            const next = pos === out.length ? closePoint : out[pos].point;
+            const cost = haversineKm(prev.lat, prev.lon, s.point.lat, s.point.lon) +
+                haversineKm(s.point.lat, s.point.lon, next.lat, next.lon) -
+                haversineKm(prev.lat, prev.lon, next.lat, next.lon);
+            if (cost < bestCost) { bestCost = cost; bestPos = pos; }
+        }
+        out.splice(bestPos, 0, s);
+        added += bestCost;
+    }
+    return { tour: out, addedKm: added };
+}
+
+/**
+ * Greedy cheapest insertion of multi-stop targets by value per added km.
+ * `valueOf(target)` is re-asked every round (a yard target's value drops
+ * once a neighbour is collected); `onInsert(target)` tells the scorer it
+ * was taken. A target's stops go in together or not at all, so a bridge
+ * is only taken whole. With `useFloor`, a target must clear the per-zoom
+ * yield floor counting not-yet-taken targets within the cluster radius
+ * (the same cluster idea as constructInsertionTour). Returns the stops in
+ * tour order.
+ */
+function constructObjectiveTour(start, end, targets, distanceKm, opts) {
+    const { valueOf, onInsert = () => {}, useFloor = true, maxStops = MAX_TOUR_STOPS } = opts;
+    const budgetKm = distanceKm * INSERTION_DISTANCE_TOLERANCE / ROAD_DETOUR_FACTOR;
+    const closePoint = end || start;
+    let tour = [];
+    let tourKm = haversineKm(start.lat, start.lon, closePoint.lat, closePoint.lon);
+    const remaining = targets.slice();
+    const anchor = (t) => t.stops[0].point;
+    const firstValue = new Map(targets.map(t => [t, valueOf(t)]));
+    const neighbours = new Map();
+    if (useFloor) {
+        for (const t of targets) {
+            const radiusKm = Math.max(CLUSTER_RADIUS_KM, 3 * tileSideKm(t.zoom, start.lat));
+            neighbours.set(t, targets.filter(o => o !== t &&
+                haversineKm(anchor(t).lat, anchor(t).lon, anchor(o).lat, anchor(o).lon) <= radiusKm));
+        }
+    }
+    const taken = new Set();
+    while (remaining.length > 0) {
+        let best = null;
+        for (let i = 0; i < remaining.length; i++) {
+            const t = remaining[i];
+            if (tour.length + t.stops.length > maxStops) continue;
+            const value = valueOf(t);
+            if (!(value > 0)) continue;
+            const plan = insertStops(tour, t.stops, start, closePoint);
+            if (tourKm + plan.addedKm > budgetKm) continue;
+            const cost = Math.max(plan.addedKm, 0.01);
+            if (useFloor) {
+                let potential = value;
+                for (const o of neighbours.get(t)) if (!taken.has(o)) potential += firstValue.get(o) || 0;
+                if (potential / cost < minTilesPerKm(t.zoom, start.lat)) continue;
+            }
+            const score = value / cost;
+            if (!best || score > best.score) best = { i, score, plan };
+        }
+        if (!best) break;
+        const t = remaining.splice(best.i, 1)[0];
+        tour = best.plan.tour;
+        tourKm += best.plan.addedKm;
+        taken.add(t);
+        onInsert(t);
+    }
+    return tour;
+}
+
+/**
+ * Route a mandatory stop set (#638). If every stop fits the distance
+ * (farthest-first cheapest insertion, a good TSP heuristic), all of them;
+ * otherwise as many tiles as fit, best tiles per km first.
+ * Returns {tour, complete}.
+ */
+function constructMandatoryTour(start, end, stops, distanceKm) {
+    const closePoint = end || start;
+    const budgetKm = distanceKm * INSERTION_DISTANCE_TOLERANCE / ROAD_DETOUR_FACTOR;
+    const farFirst = stops.slice().sort((a, b) =>
+        haversineKm(start.lat, start.lon, b.point.lat, b.point.lon) -
+        haversineKm(start.lat, start.lon, a.point.lat, a.point.lon));
+    const all = insertStops([], farFirst, start, closePoint);
+    const allKm = all.addedKm + haversineKm(start.lat, start.lon, closePoint.lat, closePoint.lon);
+    if (allKm <= budgetKm && stops.length <= MAX_MANDATORY_STOPS) return { tour: all.tour, complete: true };
+    const tour = constructObjectiveTour(start, end, stops.map(s => ({ stops: [s], zoom: s.zoom })), distanceKm, {
+        valueOf: t => t.stops[0].tiles.length, useFloor: false, maxStops: MAX_MANDATORY_STOPS,
+    });
+    return { tour, complete: false };
+}
+
+/** #638: one route through the chosen square's missing tiles. */
+function optimizeUbersquadrat({ start, end, distanceKm, effectiveShape, coverage, objective }) {
+    reportProgress('Planning a route through the square’s missing tiles…');
+    const zoom = objective.zoom;
+    const visited = new Set(Object.keys(coverage.visited || {}));
+    const isRoadless = buildRoadlessLookup(coverage.roadless_runs);
+    const all = tileObjects(objective.missing || [], zoom);
+    const water = all.filter(t => isRoadless(t.x, t.y)).length;
+    if (water > 0) {
+        throw new Error(`That square has ${water} open-water tile${water === 1 ? '' : 's'} and can never be completed — pick another`);
+    }
+    // Tiles ridden since the candidates were computed don't need a stop.
+    const targets = all.filter(t => !visited.has(t.key));
+    if (targets.length === 0) return { totalRoutes: 0, stats: { unvisited: 0, zones: 0 } };
+
+    const stops = cornerStops(targets, zoom, start);
+    const { tour, complete } = constructMandatoryTour(start, end, stops, distanceKm);
+    if (tour.length === 0) {
+        return { totalRoutes: 0, stats: { unvisited: targets.length, zones: stops.length, reachable: 0 } };
+    }
+    const planned = tour.reduce((sum, s) => sum + s.tiles.length, 0) + (all.length - targets.length);
+    const centre = { lat: tileCenterLat(objective.y + (objective.side - 1) / 2, zoom), lon: tileCenterLon(objective.x + (objective.side - 1) / 2, zoom) };
+    const direction = quadrantFor(bearingDeg(start.lat, start.lon, centre.lat, centre.lon));
+    const ordered = tour.map(s => ({ lat: s.point.lat, lon: s.point.lon, tiles: s.tiles.length, mandatory: true }));
+    const claimed = tour.flatMap(s => s.tiles.map(t => ({ x: t.x, y: t.y })));
+    post({
+        type: 'route',
+        route: {
+            direction,
+            shape: effectiveShape,
+            waypoints: ordered,
+            windLabel: null,
+            newTilesByZoom: [{ zoom, tiles: claimed }],
+            objective: {
+                kind: 'ubersquadrat', zoom, side: objective.side, x: objective.x, y: objective.y,
+                missing: all.map(t => [t.x, t.y]), planned, total: all.length, complete,
+            },
+            stats: {
+                waypoints: ordered.length,
+                zones: tour.length,
+                unvisited: claimed.length,
+                breakdown: null,
+                distanceKm: routeDistance(start, ordered, end) * ROAD_DETOUR_FACTOR,
+            },
+        },
+        // Stops that didn't fit: Phase 2's 'match' mode may pull them in.
+        candidates: stops.filter(s => !tour.includes(s))
+            .map(s => ({ lat: s.point.lat, lon: s.point.lon, tiles: s.tiles.length })),
+    });
+    return { totalRoutes: 1, stats: { unvisited: targets.length, zones: stops.length, reachable: stops.length } };
+}
+
+/**
+ * #639: yard model for the objective grid plus every reachable tile's
+ * marginal gain and the bridges, scored once per run. Only tiles at least
+ * two tiles inside the loaded coverage are scored: the gain looks two
+ * tiles out, and status beyond the coverage is unknown.
+ */
+function prepareYardPlan(objective, grids) {
+    const Obj = self.ExploreObjectives;
+    if (!Obj) throw new Error('Yard scoring is unavailable (module failed to load)');
+    const g = grids.find(gr => gr.zoom === objective.zoom);
+    if (!g) throw new Error('Coverage for the target grid is not loaded');
+    const model = Obj.createYardModel({
+        has: g.visitedSet, isRoadless: g.isRoadless, inputs: Obj.yardInputsFromServer(objective.components),
+    });
+    const r = g.tileRange;
+    const range = { minX: r.minX + 2, maxX: r.maxX - 2, minY: r.minY + 2, maxY: r.maxY - 2 };
+    const safe = (t) => t.x >= range.minX && t.x <= range.maxX && t.y >= range.minY && t.y <= range.maxY;
+    const reachable = g.reachableTiles.filter(safe);
+    const reachKeys = new Set(reachable.map(t => t.key));
+    const byKey = new Map(reachable.map(t => [t.key, t]));
+    const gainTiles = Obj.yardTileGains(model, reachable).map(gt => ({ ...byKey.get(`${gt.x},${gt.y}`), gain: gt.gain }));
+    const bridges = Obj.findBridges(model, {
+        range, canCollect: (x, y) => reachKeys.has(`${x},${y}`), limit: YARD_BRIDGE_LIMIT,
+    });
+    return { zoom: g.zoom, model, gainTiles, bridges };
+}
+
+/** One quadrant's yard tour: tiles with yard gain (as corner stops) and
+ *  bridges in the scan directions, by gain per km, re-scored after each
+ *  pick. Returns {pool, selected, objectiveInfo}. */
+function planYardTour(plan, start, end, distanceKm, scanDirs) {
+    const { zoom, model } = plan;
+    const inDirs = (p) => scanDirs.includes(quadrantFor(bearingDeg(start.lat, start.lon, p.lat, p.lon)));
+    const tiles = plan.gainTiles.filter(inDirs).slice(0, YARD_TILE_CAP);
+    const targets = cornerStops(tiles, zoom, start).map(s => ({ stops: [s], zoom }));
+    for (const b of plan.bridges) {
+        const bt = tileObjects(b.tiles, zoom);
+        const centroid = { lat: bt.reduce((s, t) => s + t.lat, 0) / bt.length, lon: bt.reduce((s, t) => s + t.lon, 0) / bt.length };
+        if (!inDirs(centroid)) continue;
+        targets.push({ stops: cornerStops(bt, zoom, start), zoom, bridge: b });
+    }
+    const pool = targets.flatMap(t => t.stops);
+    if (targets.length === 0) return { pool, selected: [], objectiveInfo: null };
+    const xy = (t) => t.stops.flatMap(s => s.tiles.map(tile => [tile.x, tile.y]));
+    model.reset();
+    let bridges = 0;
+    const selected = constructObjectiveTour(start, end, targets, distanceKm, {
+        valueOf: t => model.gain(xy(t)),
+        onInsert: t => { model.commit(xy(t)); if (t.bridge) bridges++; },
+    });
+    const objectiveInfo = { kind: 'yard', zoom, before: model.baseYard(), after: model.yardSize(), bridges };
+    model.reset();
+    return { pool, selected, objectiveInfo };
 }
 
 function routeDistance(start, waypoints, end) {
