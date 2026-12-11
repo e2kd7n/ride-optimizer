@@ -49,6 +49,8 @@ class ServiceContainer:
         self._chat_service_lock: threading.Lock = threading.Lock()
         self.cleanup_service = None
         self._cleanup_service_lock: threading.Lock = threading.Lock()
+        self.match_review_service = None
+        self._match_review_lock: threading.Lock = threading.Lock()
         # SettingsService is eager — constructed immediately
         from app.services.settings_service import SettingsService
         self.settings_service: SettingsService = SettingsService()
@@ -432,6 +434,19 @@ class ServiceContainer:
                 self.get_cleanup_service()
             except Exception as exc:
                 logger.warning("Could not resume Data Cleanup runner: %s", exc)
+
+    def get_match_review_service(self):
+        """Return MatchReviewService (#617), creating it on first access.
+        Cheap: it reads through the repository, which loads lazily."""
+        if self.match_review_service is None:
+            with self._match_review_lock:
+                if self.match_review_service is None:
+                    from app.jobs import analysis_process
+                    from app.services.match_review_service import MatchReviewService
+                    self.match_review_service = MatchReviewService(
+                        self.repository, regroup=self.start_background_regroup,
+                        is_analysis_running=analysis_process.is_running)
+        return self.match_review_service
 
     def start_background_regroup(self, reason: str = '') -> bool:
         """Re-run the (incremental) analysis, as /api/analyze does, so route

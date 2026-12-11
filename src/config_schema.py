@@ -203,6 +203,25 @@ class RouteAnalysisSchema(_Section):
     enable_geocoding = _bool(True)
 
 
+class MatchReviewSchema(_Section):
+    """The rider's review of uncertain route matches (#617)."""
+    # Ride pairs whose match_score falls in [band_low, band_high] are asked
+    # about (>= 1.0 is a match). band_low also widens the analysis's candidate
+    # screen, so lowering it costs more pair comparisons. Coverage tops out
+    # near 98%, so even identical rides score only ~1.15 (0.98 / 0.85): on the
+    # benchmark snapshot every pair from 1.05 up is a clear "same", which is
+    # why the upper edge sits just above 1.0.
+    band_low = _num(0.8, validate=validate.Range(min=0.5, max=1.0))
+    band_high = _num(1.05, validate=validate.Range(min=1.0, max=2.0))
+    # At most this many uncertain pairs are kept per analysis (closest to 1.0).
+    max_pairs = _int(2000, validate=_POSITIVE)
+    # "Was this a detour?" for rides this much longer than their group's median.
+    detour_ratio_low = _num(1.05, validate=validate.Range(min=1.0, max=2.0))
+    detour_ratio_high = _num(1.25, validate=validate.Range(min=1.0, max=2.0))
+    # Answers with metrics needed before the cut-offs can be fitted to them.
+    calibration_min_answers = _int(50, validate=_POSITIVE)
+
+
 class RouteNamingSchema(_Section):
     sampling_density = _int(10, validate=_POSITIVE)
     commute_sampling_density = _int(20, validate=_POSITIVE)
@@ -321,6 +340,7 @@ class AppConfigSchema(_Section):
     location_detection = section(LocationDetectionSchema)
     route_filtering = section(RouteFilteringSchema)
     route_analysis = section(RouteAnalysisSchema)
+    match_review = section(MatchReviewSchema)
     route_naming = section(RouteNamingSchema)
     optimization = section(OptimizationSchema)
     visualization = section(VisualizationSchema)

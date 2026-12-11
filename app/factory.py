@@ -181,6 +181,7 @@ def _register_blueprints(app: Flask) -> None:
     from app.api.core_bp import bp as core_bp
     from app.api.chat_bp import bp as chat_bp
     from app.api.cleanup_bp import bp as cleanup_bp
+    from app.api.match_review_bp import bp as match_review_bp
 
     app.register_blueprint(maps_api.bp)
 
@@ -231,6 +232,10 @@ def _register_blueprints(app: Flask) -> None:
     def cleanup_page():
         return render_template('cleanup.html', active_page='cleanup')
 
+    @app.route('/match-review.html')
+    def match_review_page():
+        return render_template('match-review.html', active_page='review')
+
     # Everything else (JS/CSS/images, and the remaining standalone static
     # pages: setup.html, commute.html) is served as a plain static file —
     # by Flask's own 'static' endpoint (static_url_path=''), which is
@@ -251,6 +256,7 @@ def _register_blueprints(app: Flask) -> None:
     app.register_blueprint(core_bp)
     app.register_blueprint(chat_bp)
     app.register_blueprint(cleanup_bp)
+    app.register_blueprint(match_review_bp)
 
 
 def _register_error_handlers(app: Flask) -> None:

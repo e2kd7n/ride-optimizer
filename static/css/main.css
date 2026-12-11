@@ -2133,3 +2133,11 @@ h5.card-title {
         border-left: none;
     }
 }
+
+/* Match review nav badge (#617): questions waiting; hidden (d-none) when none. */
+.nav-review-badge {
+    background: var(--accent);
+    color: var(--on-accent);
+    font-size: var(--font-size-xs);
+    vertical-align: text-top;
+}

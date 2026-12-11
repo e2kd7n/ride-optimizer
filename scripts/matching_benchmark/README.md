@@ -29,6 +29,7 @@ python scripts/matching_benchmark/run_benchmark.py --baseline /tmp/before.json
 | `--skip-calibration` | off | Skip scoring every pair with the app. This is the slowest step. |
 | `--baseline` | none | A previous `summary.json` to diff the headline numbers against. |
 | `--set KEY=VALUE` | none | Override a `config.yaml` value for this run only (repeatable), e.g. `--set route_analysis.max_p95_deviation_m=75`. Use it to sweep thresholds. |
+| `--feedback` | none | The rider's answers (`data/match_feedback.json`, #617). Scores the grouping against them without and with the answers applied, and prints the grouping with them. See [Rider's answers](#riders-answers-617). |
 
 A full run on the June 2026 snapshot (222 rides, 12,211 pairs) takes under 2 minutes on 16
 cores since #613 (it was about 9 minutes under the old Fréchet code). The reference labels are
@@ -254,6 +255,33 @@ itself along a longer one is linked to it.
 Strict purity stays low because the reference's "same" bar (p95 ≤ 75 m) is far stricter than
 "a variant of the same route". Most within-group ambig pairs are such variants. "Different
 grouped" is the error measure.
+
+## Rider's answers (#617)
+
+The match review page stores the rider's answers in `data/match_feedback.json`: must-links (same
+route), cannot-links (different route), commute and detour answers, and calibrated cut-offs.
+`--feedback data/match_feedback.json` scores the app's grouping against them twice, without the
+answers and with them applied, and prints the grouping with them so you can check it against the
+reference. It prints counts only.
+
+**No answers stored = grouping unchanged.** The analysis now screens candidate pairs at the
+review band's lower edge (`match_review.band_low`, 0.8) so it can report near misses. That set
+includes every pair that could match, and with no links `cluster_by_centres` is plain Butina, so
+the grouping is the same. On the June 2026 snapshot, before and after #617: 112 groups,
+81 singletons, recall 0.990, 0 different-route pairs grouped, min ARI 1.000, and all 12,211
+pair-level same-group flags identical.
+
+**Answers are obeyed.** Simulated answers for every review-band pair (score 0.8 to 1.05), taken
+from the reference (same → same, diff → different, ambig → same if p95 < 100 m) gave 82 same and
+44 different answers:
+
+| | Without answers | With answers |
+|---|---|---|
+| Same-route answers grouped together | 75 / 82 | **82 / 82** |
+| Different-route answers kept apart | 24 / 44 | 31 / 44 |
+
+The 13 different-route answers not kept apart are all conflicts: other answers chain the two rides
+together. Clustering ignores a conflicting cannot-link, and the review queue asks about it first.
 
 ## Privacy
 

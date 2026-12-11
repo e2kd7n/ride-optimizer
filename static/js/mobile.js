@@ -121,6 +121,7 @@ const PAGE_ROUTES = {
     weather:  '/weather.html',
     reports:  '/reports.html',
     explore:  '/explore.html',
+    review:   '/match-review.html',
     settings: '/settings.html'
 };
 
@@ -141,6 +142,7 @@ function navigateToTab(pageId) {
  */
 const DRAWER_ITEMS = [
     { id: 'explore', icon: 'bi-compass', label: 'Explore' },
+    { id: 'review', icon: 'bi-ui-checks', label: 'Review', badge: true },
     { id: 'settings', icon: 'bi-gear', label: 'Settings' }
 ];
 
@@ -158,11 +160,11 @@ function renderBottomNavDrawer() {
     const currentPageId = currentIndex >= 0 ? PAGE_ORDER[currentIndex] : null;
     const isDrawerPageActive = DRAWER_ITEMS.some(({ id }) => id === currentPageId);
 
-    drawer.innerHTML = DRAWER_ITEMS.map(({ id, icon, label }) => {
+    drawer.innerHTML = DRAWER_ITEMS.map(({ id, icon, label, badge }) => {
         const isActive = id === currentPageId;
         return `<a class="bottom-nav-drawer-item${isActive ? ' active' : ''}" href="${PAGE_ROUTES[id]}"${isActive ? ' aria-current="page"' : ''}>
             <i class="bi ${icon}" aria-hidden="true"></i>
-            <span>${label}</span>
+            <span>${label}</span>${badge ? ' <span class="badge rounded-pill nav-review-badge d-none" data-review-badge></span>' : ''}
         </a>`;
     }).join('');
 

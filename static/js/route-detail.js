@@ -314,6 +314,7 @@
                 const container = byId('history-table-container');
                 if (!container) return;
 
+                const canMove = route.type === 'commute' && (route.routes || []).length > 1;
                 const rows = (route.routes || []).slice(0, 20).map(item => ({
                     name: item.activity_name || route.name || String(item.activity_id || ''),
                     aid: item.activity_id || null,
@@ -335,6 +336,7 @@
                         <th scope="col">Distance</th>
                         <th scope="col">Duration</th>
                         <th scope="col">Elevation</th>
+                        ${canMove ? '<th scope="col"><span class="visually-hidden">Actions</span></th>' : ''}
                     </tr></thead>
                     <tbody>${rows.map(r => {
                         const dateStr = r.rawDate
@@ -349,9 +351,14 @@
                             <td>${window.formatDistance(r.distance)}</td>
                             <td>${formatDuration(r.duration)}</td>
                             <td>${window.formatElevation(r.elevation)}</td>
+                            ${canMove && r.aid ? `<td><button type="button" class="btn btn-sm btn-outline-secondary" data-move-out="${Number(r.aid)}" title="This ride isn't this route: take it out of the group">Move out</button></td>` : (canMove ? '<td></td>' : '')}
                         </tr>`;
                     }).join('')}</tbody>
                 </table>`;
+
+                container.querySelectorAll('[data-move-out]').forEach(btn => {
+                    btn.addEventListener('click', () => moveRideOut(route, Number(btn.dataset.moveOut), btn));
+                });
 
                 container.querySelectorAll('th[data-sort]').forEach(th => {
                     th.addEventListener('click', () => {
@@ -360,6 +367,61 @@
                         else { historySort.key = key; historySort.dir = 1; }
                         renderHistoryTable(route);
                     });
+                });
+            }
+
+            // --- #617: fix grouping errors without the review queue ---
+
+            function regroupMessage(res) {
+                return res && res.regrouping
+                    ? 'Saved. Regrouping in the background; the route updates when it finishes.'
+                    : 'Saved. It applies on the next analysis run (one is already running or none could start).';
+            }
+
+            async function moveRideOut(route, activityId, btn) {
+                if (!window.confirm('Take this ride out of this route? The next analysis will keep it out.')) return;
+                btn.disabled = true;
+                try {
+                    const res = await window.apiClient.post('/match-review/move-out', { group_id: route.id, activity_id: activityId });
+                    btn.textContent = 'Moved out';
+                    announce(regroupMessage(res));
+                    const note = byId('match-actions-note');
+                    if (note) note.textContent = regroupMessage(res);
+                } catch (err) {
+                    btn.disabled = false;
+                    announce(`Couldn't move the ride out: ${err.message}`);
+                }
+            }
+
+            async function initMergeControl(route) {
+                const select = byId('merge-target');
+                const btn = byId('merge-btn');
+                const note = byId('match-actions-note');
+                if (!select || !btn) return;
+                try {
+                    const res = await window.apiClient.get(`/match-review/merge-targets/${encodeURIComponent(route.id)}`);
+                    const targets = res.targets || [];
+                    select.innerHTML = '<option value="">Merge with…</option>' + targets.map(t =>
+                        `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name || t.id)} (${Number(t.uses)} ride${t.uses === 1 ? '' : 's'})</option>`).join('');
+                    select.disabled = !targets.length;
+                } catch (_) {
+                    select.disabled = true;
+                }
+                select.addEventListener('change', () => { btn.disabled = !select.value; });
+                btn.addEventListener('click', async () => {
+                    const target = select.value;
+                    if (!target) return;
+                    const label = select.options[select.selectedIndex].text;
+                    if (!window.confirm(`Merge this route into "${label}"? The next analysis keeps their rides together.`)) return;
+                    btn.disabled = true;
+                    try {
+                        const res = await window.apiClient.post('/match-review/merge', { group_id: route.id, target_group_id: target });
+                        note.textContent = regroupMessage(res);
+                        announce(regroupMessage(res));
+                    } catch (err) {
+                        btn.disabled = false;
+                        note.textContent = `Couldn't merge: ${err.message}`;
+                    }
                 });
             }
 
@@ -437,11 +499,22 @@
                         </div>`
                     : '';
 
+                const matchActionsMarkup = route.type === 'commute' && route.id
+                    ? `<div class="mt-3 route-match-actions">
+                            <label class="visually-hidden" for="merge-target">Merge this route with another</label>
+                            <select id="merge-target" class="form-select form-select-sm" disabled><option value="">Merge with…</option></select>
+                            <button type="button" id="merge-btn" class="btn btn-sm btn-outline-secondary" disabled>Merge</button>
+                            <a class="small" href="/match-review.html">Review uncertain matches</a>
+                        </div>
+                        <div id="match-actions-note" class="small text-muted mt-2" aria-live="polite"></div>`
+                    : '';
+
                 const routeHistoryMarkup = Array.isArray(route.routes) && route.routes.length
                     ? `<div class="card mt-4">
                             <div class="card-body">
                                 <h2 class="h5">Recent route records</h2>
                                 <div class="table-responsive" id="history-table-container"></div>
+                                ${matchActionsMarkup}
                             </div>
                         </div>`
                     : '';
@@ -562,6 +635,7 @@
                 renderUsesTable(route);
                 renderHistoryTable(route);
                 renderPerformanceCharts(route);
+                if (route.type === 'commute' && route.id) initMergeControl(route);
 
                 announce(`Loaded route details for ${route.name}`);
 

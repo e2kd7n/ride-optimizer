@@ -240,7 +240,7 @@ def possible_match_pairs(tracks: list, max_p95_m: float, min_coverage: float) ->
     return np.column_stack([i, j])
 
 
-def cluster_by_centres(n: int, edges) -> list:
+def cluster_by_centres(n: int, edges, must_links=(), cannot_links=()) -> list:
     """Group indices 0..n-1 into [(centre, members)], given the match edges
     (i, j, score); only edges with score >= 1.0 count as matches.
 
@@ -251,36 +251,120 @@ def cluster_by_centres(n: int, edges) -> list:
     doesn't depend on input order (#614). Every member matches its group's
     centre, so a group can't chain into a different route, and the centre is
     the group's representative. Members are listed in index order.
+
+    The rider's answers (#617) are index pairs:
+
+    - must_links count as matches, and are transitive: the items they chain
+      together form a block that is always grouped as one. A block matches
+      whatever any of its items matches, and its centre is the item matching
+      the most of the group.
+    - cannot_links are never matches, and an item (with its block) can't join
+      a group holding an item it was marked different from. Candidates join in
+      order of match score to the centre, so the closer match wins.
+    - A cannot_link inside a block (a conflict, see link_conflicts in
+      src/match_feedback.py) is ignored here; the review queue asks about it.
+
+    With no links every block is a single item and this is plain Butina.
     """
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, j in must_links:
+        if 0 <= i < n and 0 <= j < n:
+            ri, rj = find(i), find(j)
+            if ri != rj:
+                parent[max(ri, rj)] = min(ri, rj)
+    block_of = [find(i) for i in range(n)]
+    cannot = {(min(i, j), max(i, j)) for i, j in cannot_links
+              if 0 <= i < n and 0 <= j < n and block_of[i] != block_of[j]}
+
     neighbours = [dict() for _ in range(n)]
     for i, j, score in edges:
-        if score >= 1.0 and i != j:
+        if score >= 1.0 and i != j and (min(i, j), max(i, j)) not in cannot:
             neighbours[i][j] = neighbours[j][i] = float(score)
-    # An ungrouped item's degree counts itself plus its ungrouped matches.
-    degree = np.array([len(nb) + 1 for nb in neighbours], dtype=np.int64)
-    ungrouped = np.ones(n, dtype=bool)
+    for i, j in must_links:
+        if 0 <= i < n and 0 <= j < n and i != j:
+            s = max(1.0, neighbours[i].get(j, 0.0))
+            neighbours[i][j] = neighbours[j][i] = s
+
+    # Blocks, keyed by their lowest index (the root). Singletons when unlinked.
+    members_of = {}
+    for i in range(n):
+        members_of.setdefault(block_of[i], []).append(i)
+    size = {b: len(m) for b, m in members_of.items()}
+    block_nb = {b: {} for b in members_of}
+    for i in range(n):
+        bi = block_of[i]
+        for j, score in neighbours[i].items():
+            bj = block_of[j]
+            if bj != bi:
+                block_nb[bi][bj] = max(block_nb[bi].get(bj, 0.0), score)
+    block_cannot = {b: set() for b in members_of}
+    for i, j in cannot:
+        block_cannot[block_of[i]].add(block_of[j])
+        block_cannot[block_of[j]].add(block_of[i])
+
+    roots = sorted(members_of)
+    root_pos = {b: k for k, b in enumerate(roots)}
+    nb_list = [block_nb[b] for b in roots]
+    # An ungrouped block's degree counts its own items plus those of the
+    # ungrouped blocks it matches (for singletons: itself + its matches).
+    degree = np.array([size[b] + sum(size[v] for v in block_nb[b]) for b in roots], dtype=np.int64)
+    ungrouped = np.ones(len(roots), dtype=bool)
     result = []
     while ungrouped.any():
         live = np.flatnonzero(ungrouped)
         top = live[degree[live] == degree[live].max()]
-        centre = int(top[0])
+        centre_k = int(top[0])
         if len(top) > 1:
             best = None
             for c in top:
-                row = np.zeros(n)
-                for v, score in neighbours[c].items():
-                    if ungrouped[v]:
-                        row[v] = score
+                # Summed as a vector in block order, exactly as before #617,
+                # so float rounding can't flip a tie.
+                row = np.zeros(len(roots))
+                for v, score in nb_list[c].items():
+                    if ungrouped[root_pos[v]]:
+                        row[root_pos[v]] = score
                 total = row.sum()
                 if best is None or total > best:
-                    best, centre = total, int(c)
-        members = sorted([centre] + [v for v in neighbours[centre] if ungrouped[v]])
-        ungrouped[members] = False
-        for m in members:
-            for v in neighbours[m]:
-                degree[v] -= 1
-        result.append((centre, members))
+                    best, centre_k = total, int(c)
+        centre_b = roots[centre_k]
+        candidates = sorted(((score, v) for v, score in block_nb[centre_b].items()
+                             if ungrouped[root_pos[v]]), key=lambda t: (-t[0], t[1]))
+        admitted = [centre_b]
+        excluded = set(block_cannot[centre_b])
+        for _, v in candidates:
+            if v in excluded:
+                continue
+            admitted.append(v)
+            excluded |= block_cannot[v]
+        for b in admitted:
+            ungrouped[root_pos[b]] = False
+        for b in admitted:
+            for v in block_nb[b]:
+                degree[root_pos[v]] -= size[b]
+        members = sorted(i for b in admitted for i in members_of[b])
+        result.append((_block_centre(members_of[centre_b], members, neighbours), members))
     return result
+
+
+def _block_centre(block: list, members: list, neighbours: list) -> int:
+    """The item of a centre block that matches the most of its group (then the
+    higher total score, then the lower index). A single item is itself."""
+    if len(block) == 1:
+        return block[0]
+    in_group = set(members)
+
+    def rank(i):
+        matched = [s for j, s in neighbours[i].items() if j in in_group]
+        return (-len(matched), -sum(matched), i)
+
+    return min(block, key=rank)
 
 
 # ---------------------------------------------------------------------------
