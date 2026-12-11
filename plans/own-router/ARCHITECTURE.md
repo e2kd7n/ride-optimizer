@@ -185,13 +185,13 @@ turnCost = 0 for < 30°;  T · angle/90° otherwise;  + U for > 150° (U-turns)
 
 ## 6. Evaluation
 
-Reuse and promote the end-to-end harness built during the turn experiments (#644; today at `scripts/explore_benchmark/e2e.js` on branch `experiments/explore-fewer-turns`). It runs the real coverage and the real scenario and reports:
+The end-to-end harness built during the turn experiments is checked in as [scripts/explore_benchmark/](../../scripts/explore_benchmark/) (#644): `node scripts/explore_benchmark/run.js`. It runs the real coverage, real water and the fixed scenarios and reports:
 
 > km · new tiles · tiles/km · turns · U-turns · walk metres · cluster tiles left (independent R1 check) · plan time
 
-- It gets checked in as `scripts/explore_benchmark/`, the same idea as [scripts/matching_benchmark/](../../scripts/matching_benchmark/).
+- It is the same idea as [scripts/matching_benchmark/](../../scripts/matching_benchmark/); its README records the baseline.
 - It covers 4–6 fixed scenarios: dense home, frontier, drawn box, point-to-point, and the Lake–Cook path example.
-- It runs against both the ORS pipeline and the local planner. **Merge gate:** the local planner must meet the §2 goals on every scenario before it becomes the default.
+- It runs against both the ORS pipeline and the local planner (`--planner`; add `planners/local.js` at M3). **Merge gate:** the local planner must meet the §2 goals on every scenario before it becomes the default.
 
 ## 7. Milestones
 
