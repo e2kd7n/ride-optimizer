@@ -734,4 +734,31 @@ window.pollJob = function({
     return stop;
 };
 
+/**
+ * Match review badge (#617): the number of questions waiting on the review
+ * page, on every [data-review-badge] in the navigation. Hidden when the queue
+ * is empty or the count can't be read.
+ */
+window.refreshMatchReviewBadge = async function refreshMatchReviewBadge() {
+    let count = 0;
+    try {
+        const res = await fetch('/api/match-review/count', { headers: { 'Accept': 'application/json' } });
+        if (res.ok) count = Number((await res.json()).count) || 0;
+    } catch (_) { /* leave it hidden */ }
+    const text = count <= 0 ? '' : (count > 99 ? '99+' : String(count));
+    document.querySelectorAll('[data-review-badge]').forEach(el => {
+        el.textContent = text;
+        el.classList.toggle('d-none', !text);
+        if (text) el.setAttribute('aria-label', `${count} matches to review`);
+        else el.removeAttribute('aria-label');
+    });
+};
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('DOMContentLoaded', () => {
+        // After mobile.js has drawn the drawer, so its badge is there too.
+        setTimeout(() => window.refreshMatchReviewBadge(), 0);
+    });
+}
+
 console.log('✓ common.js loaded - Toast, auto-save, undo, unit conversion, and timestamp utilities ready');

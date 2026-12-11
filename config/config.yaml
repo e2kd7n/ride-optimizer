@@ -77,6 +77,12 @@ route_analysis:
   min_route_frequency: 2
   enable_geocoding: true  # ENABLED - IP is not blocked, rate limiting set to 1 req/sec
 
+match_review:
+  # Ask the rider about ride pairs whose match score (>= 1.0 = same route) is in this band (#617)
+  band_low: 0.8
+  band_high: 1.05  # identical rides score ~1.15 (coverage tops out near 98%)
+  calibration_min_answers: 50  # answers before the cut-offs can be fitted to them
+
 route_naming:
   sampling_density: 10  # Number of points to sample along route for naming
   commute_sampling_density: 20  # Higher density for commute routes (one-time geocoding cost)

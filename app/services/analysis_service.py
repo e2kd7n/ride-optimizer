@@ -22,6 +22,7 @@ from src.data_fetcher import StravaDataFetcher, Activity, local_start_sort_key
 from src.route_analyzer import RouteAnalyzer, RouteGroup
 from src.long_ride_analyzer import LongRideAnalyzer, LongRide
 from src.location_finder import LocationFinder, Location
+from src.match_feedback import FeedbackStore, REVIEW_FILE
 from src.config_manager import ConfigManager
 from app.services.weather_service import WeatherService
 
@@ -219,6 +220,26 @@ class AnalysisService:
         except Exception as e:
             logger.error(f"Failed to save cache: {e}", exc_info=True)
     
+    def _save_match_review(self, analyzer: RouteAnalyzer, feedback, generated_at: str) -> None:
+        """Write data/match_review.json: the uncertain cases this run saw, for
+        the review queue (#617). Activity IDs and metrics only, no tracks."""
+        try:
+            self.storage.write(REVIEW_FILE, {
+                'generated_at': generated_at,
+                'cutoffs': {'max_p95_deviation_m': analyzer.max_p95_deviation_m,
+                            'min_coverage': analyzer.min_coverage},
+                'band': list(analyzer.review_band),
+                'feedback_key': feedback.grouping_key(),
+                'pairs': analyzer.review_pairs,
+                'unclassified': analyzer.unclassified_rides,
+                'detours': analyzer.detour_candidates,
+            })
+            logger.info(f"Match review: {len(analyzer.review_pairs)} uncertain pairs, "
+                        f"{len(analyzer.unclassified_rides)} unclassified rides, "
+                        f"{len(analyzer.detour_candidates)} possible detours")
+        except Exception as e:
+            logger.warning(f"Could not save the match review data: {e}")
+
     def _serialize_route(self, route) -> Dict[str, Any]:
         """Serialize a Route object to a JSON-compatible dict."""
         return {
@@ -487,6 +508,11 @@ class AnalysisService:
                     + (f' — {eta // 60}m {eta % 60}s remaining' if eta is not None else ''),
                 )
 
+            # The rider's answers about uncertain matches (#617). Stamped
+            # before loading, so an answer given during this run counts as
+            # not yet applied.
+            review_generated_at = datetime.now().isoformat(timespec='seconds')
+            feedback = FeedbackStore(self.storage).load()
             route_analyzer = RouteAnalyzer(
                 activities=self._activities,
                 home=self._home_location,
@@ -496,10 +522,13 @@ class AnalysisService:
                 n_workers=_analysis_workers(),
                 progress_callback=_route_progress,
                 stop_check=stop_check,
+                feedback=feedback,
             )
 
             self._route_groups = route_analyzer.group_similar_routes()
             logger.info(f"Found {len(self._route_groups)} route groups")
+            if not _should_stop():
+                self._save_match_review(route_analyzer, feedback, review_generated_at)
 
             if _should_stop():
                 return {'status': 'stopped', 'activities_count': total,

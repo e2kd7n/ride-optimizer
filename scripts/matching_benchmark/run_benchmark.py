@@ -91,14 +91,47 @@ def make_route(ride):
     return r
 
 
-def make_analyzer(config, cache_dir, n_workers=1, stop_check=None):
+def make_analyzer(config, cache_dir, n_workers=1, stop_check=None, feedback=None):
     from src.location_finder import Location
     from src.route_analyzer import RouteAnalyzer
     home = Location(lat=0.0, lon=0.0, name='Home', activity_count=0)
     work = Location(lat=0.0, lon=0.0, name='Work', activity_count=0)
     return RouteAnalyzer([], home, work, config, n_workers=n_workers,
                          force_reanalysis=True, cache_dir=cache_dir,
-                         enable_geocoding=False, stop_check=stop_check)
+                         enable_geocoding=False, stop_check=stop_check, feedback=feedback)
+
+
+def load_feedback(path):
+    """The rider's answers (data/match_feedback.json, #617) as MatchFeedback."""
+    from src.match_feedback import MatchFeedback
+    return MatchFeedback(json.loads(Path(path).read_text()))
+
+
+def answer_agreement(partition, feedback, analyzer_cutoffs=None):
+    """How a {activity_id: group_id} partition agrees with the rider's answers:
+    must-linked pairs grouped together, cannot-linked pairs kept apart. Pairs
+    with a ride outside the snapshot are skipped. With analyzer_cutoffs, also
+    how often the pairwise rule alone agrees with the answers that carry
+    metrics (what calibration fits). Counts only: no IDs."""
+    from src.route_comparison import match_score
+    out = dict(must=0, must_together=0, cannot=0, cannot_apart=0)
+    for a, b in feedback.must_links():
+        if a in partition and b in partition:
+            out['must'] += 1
+            out['must_together'] += partition[a] == partition[b]
+    for a, b in feedback.cannot_links():
+        if a in partition and b in partition:
+            out['cannot'] += 1
+            out['cannot_apart'] += partition[a] != partition[b]
+    answered = out['must'] + out['cannot']
+    out['agreement'] = ((out['must_together'] + out['cannot_apart']) / answered) if answered else None
+    if analyzer_cutoffs:
+        labelled = [s for s in feedback.labelled_pairs() if s['a'] in partition and s['b'] in partition]
+        agree = sum((match_score(s['p95_m'], s['coverage'], *analyzer_cutoffs) >= 1.0) == s['same']
+                    for s in labelled)
+        out['rule_answers'] = len(labelled)
+        out['rule_agreement'] = agree / len(labelled) if labelled else None
+    return out
 
 
 def load_app_config(overrides=None):
@@ -300,9 +333,9 @@ def calibration(ref, app, threshold):
 
 # ---------------------------------------------------------------- app grouping
 
-def run_app_grouping(rides, order, config, cache_dir, n_workers):
+def run_app_grouping(rides, order, config, cache_dir, n_workers, feedback=None):
     routes = [make_route(rides[a]) for a in order]
-    analyzer = make_analyzer(config, cache_dir, n_workers=n_workers)
+    analyzer = make_analyzer(config, cache_dir, n_workers=n_workers, feedback=feedback)
     groups = analyzer.group_similar_routes(routes)
     partition = {}
     for g in groups:
@@ -366,6 +399,21 @@ def print_report(s, baseline=None):
         print(f"  ambig excluded:        AUC {e['auc']:.4f}  best F1 {e['best_f1']:.3f} at score ≥ "
               f"{e['best_f1_at_score']:.3f}")
         print(f"  prefilter rejected {cal['prefilter_rejects_same']} of {cal['same_pairs']} reference-same pairs")
+    fb = s.get('feedback')
+    if fb:
+        def agreement_line(name, a):
+            pct = '—' if a['agreement'] is None else f"{a['agreement']:.3f}"
+            rule = ('' if a.get('rule_agreement') is None
+                    else f"  | pair rule alone agrees with {a['rule_agreement']:.3f} of "
+                         f"{a['rule_answers']} answers with metrics")
+            return (f"  {name}: same-route answers grouped {a['must_together']}/{a['must']}, "
+                    f"different-route answers apart {a['cannot_apart']}/{a['cannot']} "
+                    f"(agreement {pct}){rule}")
+        print(f"\n-- Rider's answers ({fb['answers']} stored, #617) --")
+        print(agreement_line('without answers', fb['without_answers']))
+        print(agreement_line('with answers   ', fb['with_answers']))
+        print(f"  cut-offs with answers {fb['cutoffs_with_answers']}")
+        print(fmt_partition('APP with answers (snapshot order)', fb['grouping_with_answers']))
     if baseline:
         print('\n-- Change vs baseline --')
         for section, key in HEADLINE:
@@ -397,6 +445,9 @@ def main():
     ap.add_argument('--set', action='append', metavar='KEY=VALUE',
                     help='override a config.yaml value for this run, e.g. '
                          '--set route_analysis.max_p95_deviation_m=75 (repeatable)')
+    ap.add_argument('--feedback', metavar='MATCH_FEEDBACK_JSON',
+                    help="score against the rider's stored answers (data/match_feedback.json, "
+                         "#617): agreement without and with them, and the grouping with them")
     args = ap.parse_args()
     overrides = parse_overrides(args.set)
     # RouteAnalyzer prints emoji progress lines; a cp1252 Windows console can't encode them.
@@ -446,6 +497,12 @@ def main():
             o = order[:]
             rng.shuffle(o)
             shuffled.append(run_app_grouping(rides, o, config, cache_dir, args.app_workers)[0])
+        feedback = with_feedback = None
+        if args.feedback:
+            print('feedback: regrouping with the stored answers...', flush=True)
+            feedback = load_feedback(args.feedback)
+            with_feedback, fb_rule = run_app_grouping(rides, order, config, cache_dir,
+                                                      args.app_workers, feedback=feedback)
 
     keys = sorted(rides)
     aris = [adjusted_rand(current, p, keys) for p in shuffled
@@ -461,6 +518,16 @@ def main():
                              min_ari=min(aris) if aris else 1.0,
                              median_ari=float(np.median(aris)) if aris else 1.0),
     )
+    if feedback is not None:
+        fb_cutoffs = (fb_rule['max_p95_deviation_m'], fb_rule['min_coverage'])
+        summary['feedback'] = dict(
+            answers=feedback.answer_count(),
+            cutoffs_with_answers=fb_rule,
+            without_answers=answer_agreement(current, feedback, (rule['max_p95_deviation_m'],
+                                                                 rule['min_coverage'])),
+            with_answers=answer_agreement(with_feedback, feedback, fb_cutoffs),
+            grouping_with_answers=partition_metrics(with_feedback, ref, rides),
+        )
     if app is not None:
         summary['calibration'] = calibration(ref, app, APP_MATCH_SCORE)
         with open(out / 'pairs.csv', 'w', newline='') as f:

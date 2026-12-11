@@ -28,8 +28,9 @@ from .location_finder import Location
 from .route_namer import RouteNamer, check_rate_limit_file
 from .json_storage import secure_chmod
 from .config_schema import setting
+from .match_feedback import MatchFeedback
 from .route_comparison import (
-    PreparedTrack, cluster_by_centres, corridor_cells, corridor_share,
+    P95_CAP_M, PreparedTrack, cluster_by_centres, corridor_cells, corridor_share,
     passes_commute_prefilter, possible_match_pairs,
     prepared_deviation_metrics, track_deviation_metrics, match_score, route_geometry,
 )
@@ -40,7 +41,8 @@ logger = SecureLogger(__name__)
 # hash changes, and GROUPS_CACHE_VERSION whenever grouping logic changes, so stale
 # on-disk results from the old code are discarded instead of silently reused (#612).
 SIMILARITY_CACHE_VERSION = 4
-GROUPS_CACHE_VERSION = 4
+# 5: the cache also keeps the review pairs, and its key the rider's answers (#617).
+GROUPS_CACHE_VERSION = 5
 
 DIRECTIONS = ('home_to_work', 'work_to_home')
 DIRECTION_LABELS = {'home_to_work': 'home→work', 'work_to_home': 'work→home'}
@@ -152,11 +154,22 @@ class RouteMetrics:
 
 class RouteAnalyzer:
     """Analyzes and groups routes between home and work."""
-    
+
+    # Defaults for instances built without __init__ (tests); __init__ sets
+    # them from the config and the rider's answers (#617). Only ever
+    # reassigned, never mutated in place.
+    feedback = MatchFeedback()
+    review_band = (0.8, 1.05)
+    review_max_pairs = 2000
+    detour_band = (1.05, 1.25)
+    review_pairs: List[Dict[str, Any]] = []
+    unclassified_rides: List[Dict[str, Any]] = []
+    detour_candidates: List[Dict[str, Any]] = []
+
     def __init__(self, activities: List[Activity], home: Location,
                  work: Location, config, n_workers=2, force_reanalysis=False,
                  progress_callback=None, stop_check=None, cache_dir=None,
-                 interactive=False, enable_geocoding=None):
+                 interactive=False, enable_geocoding=None, feedback=None):
         """
         Initialize route analyzer.
 
@@ -179,6 +192,9 @@ class RouteAnalyzer:
             enable_geocoding: Overrides the `route_analysis.enable_geocoding` config value
                 for this instance when not None. Used to force-disable geocoding for
                 throwaway analyzer instances (e.g. the preview pass) regardless of config.
+            feedback: The rider's answers (src/match_feedback.MatchFeedback, #617):
+                must-/cannot-links the grouping obeys, commute and detour answers,
+                and calibrated cut-offs. None means no answers.
         """
         self.activities = activities
         self.home = home
@@ -189,9 +205,23 @@ class RouteAnalyzer:
         self.stop_check = stop_check
         self.interactive = interactive
         self._enable_geocoding_override = enable_geocoding
-        # Match rule (#613): see route_comparison.track_deviation_metrics.
-        self.max_p95_deviation_m = float(setting(config, 'route_analysis.max_p95_deviation_m'))
-        self.min_coverage = float(setting(config, 'route_analysis.min_coverage'))
+        # Match rule (#613): see route_comparison.track_deviation_metrics. The
+        # rider may have applied calibrated cut-offs (#617).
+        self.feedback = feedback if feedback is not None else MatchFeedback()
+        self.max_p95_deviation_m, self.min_coverage = self.feedback.effective_cutoffs(
+            float(setting(config, 'route_analysis.max_p95_deviation_m')),
+            float(setting(config, 'route_analysis.min_coverage')))
+        # Review band (#617): pairs scoring in it are kept for the review queue.
+        self.review_band = (float(setting(config, 'match_review.band_low')),
+                            float(setting(config, 'match_review.band_high')))
+        self.review_max_pairs = int(setting(config, 'match_review.max_pairs'))
+        self.detour_band = (float(setting(config, 'match_review.detour_ratio_low')),
+                            float(setting(config, 'match_review.detour_ratio_high')))
+        # Filled by grouping: [{direction, a, b, p95_m, coverage}], and by
+        # extract_routes / _mark_plus_routes for the ride questions.
+        self.review_pairs: List[Dict[str, Any]] = []
+        self.unclassified_rides: List[Dict[str, Any]] = []
+        self.detour_candidates: List[Dict[str, Any]] = []
         self.route_namer = RouteNamer(config)
         self.force_reanalysis = force_reanalysis
         
@@ -271,6 +301,9 @@ class RouteAnalyzer:
             'similarity_cache_version': SIMILARITY_CACHE_VERSION,
             'max_p95_deviation_m': self.max_p95_deviation_m,
             'min_coverage': self.min_coverage,
+            'review_band': list(self.review_band),
+            # A new answer that can change the grouping forces a regroup (#617).
+            'feedback': self.feedback.grouping_key(),
         }
 
     def _groups_cache_reusable(self, routes: List[Route]) -> bool:
@@ -334,6 +367,7 @@ class RouteAnalyzer:
             cache_data = {
                 'activity_ids': activity_ids,
                 'groups': serialized_groups,
+                'review_pairs': self.review_pairs,
                 'config': self._groups_cache_config(),
                 'directions': {str(r.activity_id): r.direction
                                for group in groups for r in group.routes},
@@ -455,6 +489,7 @@ class RouteAnalyzer:
         routes = []
         near_misses = []
         self.unclassified_count = 0
+        self.unclassified_rides = []
 
         for activity in self.activities:
             if not activity.polyline:
@@ -486,11 +521,19 @@ class RouteAnalyzer:
                          for d in DIRECTIONS}
             for activity, near_miss_direction, coordinates in near_misses:
                 share = corridor_share(coordinates, lat0, corridors[near_miss_direction])
-                if share >= self.min_coverage:
+                answer = self.feedback.commute_answer(activity.id)
+                if answer is not None and answer.get('answer') == 'yes':
+                    # The rider said it's a commute (#617).
+                    routes.append(self._route_from_activity(
+                        activity, answer.get('direction') or near_miss_direction, coordinates))
+                elif share >= self.min_coverage and answer is None:
                     routes.append(self._route_from_activity(activity, near_miss_direction, coordinates))
                     by_shape += 1
                 else:
                     self.unclassified_count += 1
+                    self.unclassified_rides.append({'activity_id': activity.id,
+                                                    'direction': near_miss_direction,
+                                                    'corridor_share': round(share, 3)})
 
         if direction != 'both':
             routes = [r for r in routes if r.direction == direction]
@@ -631,6 +674,7 @@ class RouteAnalyzer:
                 # Perfect cache hit - no changes
                 tqdm.write("   💾 Using cached route groups (instant!)")
                 cached_groups = self._deserialize_groups(self.groups_cache['groups'])
+                self.review_pairs = list(self.groups_cache.get('review_pairs') or [])
                 logger.info(f"Loaded {len(cached_groups)} route groups from cache")
                 # Names come from the current activities: caches written before
                 # names were stored have none, and a ride may have been renamed.
@@ -718,8 +762,12 @@ class RouteAnalyzer:
             tracks[direction] = [self._prepare_track(r, lat0s[direction]) for r in rs]
             hashes[direction] = [self._get_route_hash(r) for r in rs]
             valid = [k for k, t in enumerate(tracks[direction]) if t is not None]
+            # Screened at the review band's lower edge (#617): a superset of
+            # the pairs that can match, so the grouping is unchanged, plus the
+            # near misses the rider may be asked about.
+            screen_p95, screen_cov = self._screen_cutoffs()
             pairs = possible_match_pairs([tracks[direction][k] for k in valid],
-                                         self.max_p95_deviation_m, self.min_coverage)
+                                         screen_p95, screen_cov)
             candidates[direction] = [(valid[i], valid[j]) for i, j in pairs]
 
         todo = [(direction, i, j)
@@ -735,6 +783,9 @@ class RouteAnalyzer:
             return []
 
         groups = []
+        review = []
+        lo, hi = self.review_band
+        must, cannot = self.feedback.must_links(), self.feedback.cannot_links()
         for direction, rs in by_direction.items():
             n = len(rs)
             # The candidate pairs go straight to the clustering as edges; a
@@ -744,20 +795,41 @@ class RouteAnalyzer:
                 metrics = self.similarity_cache.get(
                     self._pair_key(hashes[direction][i], hashes[direction][j]))
                 if metrics is not None:  # None: the comparison failed, so no match
-                    edges.append((i, j, self._score(metrics)))
+                    score = self._score(metrics)
+                    edges.append((i, j, score))
+                    if lo <= score <= hi:
+                        review.append((abs(float(np.log(max(score, 1e-9)))), direction,
+                                       rs[i].activity_id, rs[j].activity_id, metrics))
+            # The rider's answers, as index pairs within this direction (#617).
+            index = {r.activity_id: k for k, r in enumerate(rs)}
+            direction_must = [(index[a], index[b]) for a, b in must if a in index and b in index]
+            direction_cannot = [(index[a], index[b]) for a, b in cannot if a in index and b in index]
             direction_groups = [
                 RouteGroup(id='', direction=direction, routes=[rs[k] for k in members],
                            representative_route=rs[centre], frequency=len(members))
-                for centre, members in cluster_by_centres(n, edges)
+                for centre, members in cluster_by_centres(n, edges, direction_must, direction_cannot)
             ]
             tqdm.write(f"   ✓ {DIRECTION_LABELS[direction]}: {n} routes → "
                        f"{len(direction_groups)} groups")
             groups.extend(direction_groups)
 
+        review.sort(key=lambda t: (t[0], t[2], t[3]))
+        self.review_pairs = [
+            {'direction': d, 'a': int(min(a, b)), 'b': int(max(a, b)),
+             'p95_m': round(float(m[0]), 2), 'coverage': round(float(m[1]), 4)}
+            for _, d, a, b, m in review[:self.review_max_pairs]]
+
         self._assign_group_ids(groups)
         self._mark_plus_routes(groups)
         groups.sort(key=lambda g: (DIRECTIONS.index(g.direction), -g.frequency, g.id))
         return groups
+
+    def _screen_cutoffs(self) -> Tuple[float, float]:
+        """Cut-offs for the candidate screen: those of match_score >= band_low,
+        which include every pair that can match (band_low <= 1)."""
+        lo = min(1.0, self.review_band[0])
+        return (min(self.max_p95_deviation_m / lo, P95_CAP_M - 1.0),
+                self.min_coverage * lo)
 
     @staticmethod
     def _shared_lat0(routes: List[Route]) -> float:
@@ -937,6 +1009,8 @@ class RouteAnalyzer:
         Returns:
             The same groups, with is_plus_route set
         """
+        self.detour_candidates = []
+        d_lo, d_hi = self.detour_band
         for direction in DIRECTIONS:
             direction_groups = [g for g in groups if g.direction == direction]
             distances = [r.distance for g in direction_groups for r in g.routes]
@@ -946,11 +1020,21 @@ class RouteAnalyzer:
 
             plus_count = 0
             for group in direction_groups:
-                group_threshold = np.median([r.distance for r in group.routes]) * PLUS_ROUTE_FACTOR
+                group_median = np.median([r.distance for r in group.routes])
+                group_threshold = group_median * PLUS_ROUTE_FACTOR
                 for route in group.routes:
-                    route.is_plus_route = bool(
-                        route.distance > group_threshold or is_labelled_plus(route.activity_name)
-                    )
+                    answer = self.feedback.detour_answer(route.activity_id)
+                    labelled = is_labelled_plus(route.activity_name)
+                    if answer is not None:
+                        # The rider said whether it was a detour (#617).
+                        route.is_plus_route = answer
+                    else:
+                        route.is_plus_route = bool(route.distance > group_threshold or labelled)
+                    ratio = route.distance / group_median if group_median > 0 else 1.0
+                    if len(group.routes) > 1 and not labelled and d_lo <= ratio <= d_hi:
+                        self.detour_candidates.append({'activity_id': route.activity_id,
+                                                       'group_id': group.id,
+                                                       'ratio': round(float(ratio), 3)})
                 labelled = sum(is_labelled_plus(r.activity_name) for r in group.routes)
                 group.is_plus_route = bool(
                     group.representative_route.distance > threshold or labelled * 2 > len(group.routes)

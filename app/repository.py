@@ -385,6 +385,13 @@ class RideRepository:
         self._map_views = (out, built)
         return built
 
+    def get_match_review(self) -> Dict[str, Any]:
+        """The uncertain cases the last analysis saw (data/match_review.json,
+        #617): ride pairs near the match cut-offs, unclassified rides and
+        rides near the detour threshold. Activity IDs and metrics only."""
+        data = self.storage.read_cached('match_review.json', default={})
+        return data if isinstance(data, dict) else {}
+
     # --- activities ---
 
     def get_activities(self) -> list:
