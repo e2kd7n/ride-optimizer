@@ -1,5 +1,6 @@
 /**
- * graph-format.js — the own router's graph package format (#643, M0 spike #645).
+ * graph-format.js — the own router's graph package format (#643; M0 spike
+ * #645, format v2 in M1 #646).
  *
  * One module, two users: the offline build (tools/router/build_graph.js,
  * require()d from node) encodes a graph with it, and the browser decodes the
@@ -8,30 +9,42 @@
  * writer and reader can't drift apart. See plans/own-router/ARCHITECTURE.md §4.1.
  *
  * Package = graph.bin (little-endian typed-array sections, each 4-byte aligned)
- *         + manifest.json (area, bbox, counts, tile grids, section table).
+ *         + manifest.json (area, bbox, counts, tile grids, section table)
+ *         + ways.bin, an optional debug sidecar: Uint32[E] OSM way ids.
  *
- * Sections (N nodes, E edges, G intermediate geometry points):
- *   nodeLat, nodeLon   Int32[N]    microdegrees
+ * Format v2 sections (N nodes, E edges, G intermediate geometry points). The
+ * "Δ" sections are delta-coded (each value is the difference from the one
+ * before), and the "count" sections replace v1's Uint32 CSR offset arrays.
+ * decodeGraph() rebuilds the absolute arrays and the offsets, so the
+ * GraphStore API is the same as v1's:
+ *   nodeLatD, nodeLonD Int32[N]    Δ microdegrees (nodes are in z17 row order)
  *   nodeFlags          Uint8[N]    NODE_* bits (turn-relevant: signals, stops, barriers, crossings)
- *   edgeFrom, edgeTo   Uint32[E]   node indices; a oneway edge runs from → to
- *   edgeLen            Float32[E]  metres
+ *   edgeFromD          Uint32[E]   Δ from-node index (edges are sorted by from-node)
+ *   edgeTo             Uint32[E]   to-node index; a oneway edge runs from → to
+ *   edgeLenDm          Uint16[E]   length in decimetres (≤ 6553.5 m; the build splits longer edges)
  *   edgeFlags          Uint16[E]   EDGE_* bits + class
- *   edgeWay            Uint32[E]   OSM way id (debug popups, upstream fixes)
- *   geomOff            Uint32[E+1] CSR offsets into geomDelta, in points
+ *   geomCount          Uint8[E]    intermediate points per edge
  *   geomDelta          Int16[2G]   intermediate points as (dLat, dLon) microdegree
  *                                  deltas, chained from the from-node
- *   t14Off, t17Off     Uint32[E+1] CSR offsets into the per-edge tile lists
+ *   t14Count, t17Count Uint8[E]    tiles per edge at z14 / z17
  *   t14                Uint16[..]  tiles the edge crosses at z14, local grid ids
  *   t17                Uint32[..]  same at z17
  *
  * A local tile id is (y - y0) * w + (x - x0) within manifest.tileGrids[z].
  * The tile → edges index and the roadless set are derived on load
  * (buildTileIndex / roadlessRuns), not stored.
+ *
+ * The data is © OpenStreetMap contributors, ODbL 1.0 (manifest.attribution).
+ * A package is a derived database, so it is never published publicly (#653).
  */
 (function (root) {
     'use strict';
 
-    const FORMAT_VERSION = 1;
+    const FORMAT_VERSION = 2;
+    const ATTRIBUTION = '© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)';
+    // Per-edge limits of format v2; buildGraph() splits edges to stay inside them.
+    const MAX_EDGE_DM = 65535;
+    const MAX_PER_EDGE = 255;
     const MICRO = 1e6;
 
     // ── Edge flag bits (Uint16) ────────────────────────────────────
@@ -144,13 +157,14 @@
      *   nodes: [{lat, lon, flags}],
      *   edges: [{from, to, len, flags, way, geom: [[lat, lon], ...] (full, ends included)}],
      * }
-     * Returns {bin: Uint8Array, manifest}.
+     * Edges must be sorted by `from` (buildGraph does this).
+     * Returns {bin: Uint8Array, manifest, ways: Uint8Array (the debug sidecar)}.
      */
     function encodeGraph(graph) {
         const N = graph.nodes.length, E = graph.edges.length;
 
-        // Tile grids span every node, not just the requested bbox: ways that
-        // cross the bbox edge come back whole from Overpass.
+        // Tile grids span every node, not just the requested bbox: the build
+        // reads a buffered box, so edges can run a little past the area.
         let S = graph.bbox[0], W = graph.bbox[1], Nn = graph.bbox[2], Ee = graph.bbox[3];
         for (const nd of graph.nodes) {
             if (nd.lat < S) S = nd.lat; if (nd.lat > Nn) Nn = nd.lat;
@@ -170,18 +184,24 @@
             nodeFlags[i] = nd.flags || 0;
         });
 
-        const edgeFrom = new Uint32Array(E), edgeTo = new Uint32Array(E);
-        const edgeLen = new Float32Array(E), edgeFlags = new Uint16Array(E), edgeWay = new Uint32Array(E);
-        const geomOff = new Uint32Array(E + 1);
+        const edgeFromD = new Uint32Array(E), edgeTo = new Uint32Array(E);
+        const edgeLenDm = new Uint16Array(E), edgeFlags = new Uint16Array(E), edgeWay = new Uint32Array(E);
+        const geomCount = new Uint8Array(E);
         const geom = [];
-        const tileOff = { 14: new Uint32Array(E + 1), 17: new Uint32Array(E + 1) };
+        const tileCount = { 14: new Uint8Array(E), 17: new Uint8Array(E) };
         const tiles = { 14: [], 17: [] };
 
+        let prevFrom = 0;
         graph.edges.forEach((e, i) => {
-            edgeFrom[i] = e.from; edgeTo[i] = e.to;
-            edgeLen[i] = e.len; edgeFlags[i] = e.flags; edgeWay[i] = e.way >>> 0;
+            if (e.from < prevFrom) throw new Error('edges must be sorted by from-node');
+            edgeFromD[i] = e.from - prevFrom; prevFrom = e.from;
+            edgeTo[i] = e.to;
+            const dm = Math.round(e.len * 10);
+            if (dm > MAX_EDGE_DM) throw new Error(`edge ${i} is ${e.len.toFixed(0)} m, over the v2 limit`);
+            edgeLenDm[i] = dm; edgeFlags[i] = e.flags; edgeWay[i] = e.way >>> 0;
             // Intermediate points as chained int16 microdegree deltas; a step
             // too long for int16 (~3.6 km of latitude) gets collinear filler points.
+            const g0 = geom.length;
             let pLat = nodeLat[e.from], pLon = nodeLon[e.from];
             for (let k = 1; k < e.geom.length - 1; k++) {
                 const qLat = Math.round(e.geom[k][0] * MICRO), qLon = Math.round(e.geom[k][1] * MICRO);
@@ -194,23 +214,33 @@
                     pLat = iLat; pLon = iLon;
                 }
             }
-            geomOff[i + 1] = geom.length / 2;
+            const gc = (geom.length - g0) / 2;
+            if (gc > MAX_PER_EDGE) throw new Error(`edge ${i} has ${gc} geometry points, over the v2 limit`);
+            geomCount[i] = gc;
             for (const z of TILE_ZOOMS) {
                 const g = grids[z];
-                for (const [x, y] of polylineTiles(e.geom, z)) tiles[z].push((y - g.y0) * g.w + (x - g.x0));
-                tileOff[z][i + 1] = tiles[z].length;
+                const ts = polylineTiles(e.geom, z);
+                if (ts.length > MAX_PER_EDGE) throw new Error(`edge ${i} crosses ${ts.length} z${z} tiles, over the v2 limit`);
+                for (const [x, y] of ts) tiles[z].push((y - g.y0) * g.w + (x - g.x0));
+                tileCount[z][i] = ts.length;
             }
         });
         // The last hop (last intermediate → to-node) may itself exceed int16;
         // that's fine — it isn't stored, the decoder ends on the to-node.
 
+        const nodeLatD = new Int32Array(N), nodeLonD = new Int32Array(N);
+        for (let i = 0; i < N; i++) {
+            nodeLatD[i] = nodeLat[i] - (i ? nodeLat[i - 1] : 0);
+            nodeLonD[i] = nodeLon[i] - (i ? nodeLon[i - 1] : 0);
+        }
+
         const sections = [
-            ['nodeLat', nodeLat], ['nodeLon', nodeLon], ['nodeFlags', nodeFlags],
-            ['edgeFrom', edgeFrom], ['edgeTo', edgeTo], ['edgeLen', edgeLen],
-            ['edgeFlags', edgeFlags], ['edgeWay', edgeWay],
-            ['geomOff', geomOff], ['geomDelta', Int16Array.from(geom)],
-            ['t14Off', tileOff[14]], ['t14', Uint16Array.from(tiles[14])],
-            ['t17Off', tileOff[17]], ['t17', Uint32Array.from(tiles[17])],
+            ['nodeLatD', nodeLatD], ['nodeLonD', nodeLonD], ['nodeFlags', nodeFlags],
+            ['edgeFromD', edgeFromD], ['edgeTo', edgeTo], ['edgeLenDm', edgeLenDm],
+            ['edgeFlags', edgeFlags],
+            ['geomCount', geomCount], ['geomDelta', Int16Array.from(geom)],
+            ['t14Count', tileCount[14]], ['t14', Uint16Array.from(tiles[14])],
+            ['t17Count', tileCount[17]], ['t17', Uint32Array.from(tiles[17])],
         ];
         const table = [];
         let offset = 0;
@@ -225,25 +255,65 @@
         const manifest = {
             format: 'ride-optimizer-graph', version: FORMAT_VERSION,
             area: graph.area, bbox: graph.bbox, osmTimestamp: graph.osmTimestamp || null,
+            attribution: ATTRIBUTION,
             nodes: N, edges: E, geomPoints: geom.length / 2,
             tileGrids: grids, sections: table, bytes: offset,
         };
-        return { bin, manifest };
+        return { bin, manifest, ways: new Uint8Array(edgeWay.buffer) };
     }
 
     // ── Decode (browser side) ──────────────────────────────────────
 
     const TYPES = { Int32Array, Uint8Array, Uint32Array, Float32Array, Uint16Array, Int16Array };
 
-    /** Zero-copy typed-array views over a graph.bin ArrayBuffer. */
-    function decodeGraph(buffer, manifest) {
+    function toArrayBuffer(buffer) {
+        return buffer instanceof ArrayBuffer ? buffer : buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+    }
+
+    /** Running sum of a delta-coded array, into a new array of type `Out`. */
+    function prefixSum(d, Out) {
+        const out = new Out(d.length);
+        let acc = 0;
+        for (let i = 0; i < d.length; i++) { acc += d[i]; out[i] = acc; }
+        return out;
+    }
+
+    /** CSR offsets (Uint32[E+1]) from per-edge counts. */
+    function offsetsFrom(counts) {
+        const off = new Uint32Array(counts.length + 1);
+        for (let i = 0; i < counts.length; i++) off[i + 1] = off[i] + counts[i];
+        return off;
+    }
+
+    /**
+     * Typed-array views over a graph.bin (ArrayBuffer or Uint8Array), plus the
+     * absolute node/edge arrays and CSR offsets rebuilt from the v2 deltas and
+     * counts. `ways` (optional) is the ways.bin debug sidecar.
+     */
+    function decodeGraph(buffer, manifest, ways) {
         if (manifest.format !== 'ride-optimizer-graph' || manifest.version !== FORMAT_VERSION) {
             throw new Error(`Unsupported graph package ${manifest.format} v${manifest.version}`);
         }
-        const ab = buffer instanceof ArrayBuffer ? buffer : buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+        const ab = toArrayBuffer(buffer);
         const s = {};
         for (const sec of manifest.sections) s[sec.name] = new TYPES[sec.type](ab, sec.offset, sec.count);
-        return new GraphStore(s, manifest);
+        const len = new Float32Array(manifest.edges);
+        for (let i = 0; i < len.length; i++) len[i] = s.edgeLenDm[i] / 10;
+        const g = new GraphStore({
+            nodeLat: prefixSum(s.nodeLatD, Int32Array),
+            nodeLon: prefixSum(s.nodeLonD, Int32Array),
+            nodeFlags: s.nodeFlags,
+            edgeFrom: prefixSum(s.edgeFromD, Uint32Array),
+            edgeTo: s.edgeTo,
+            edgeLen: len,
+            edgeFlags: s.edgeFlags,
+            geomOff: offsetsFrom(s.geomCount),
+            geomDelta: s.geomDelta,
+            t14Off: offsetsFrom(s.t14Count), t14: s.t14,
+            t17Off: offsetsFrom(s.t17Count), t17: s.t17,
+        }, manifest);
+        if (ways) g.attachWays(ways);
+        return g;
     }
 
     function GraphStore(s, manifest) {
@@ -251,7 +321,15 @@
         this.manifest = manifest;
         this.nodeCount = manifest.nodes;
         this.edgeCount = manifest.edges;
+        if (!this.edgeWay) this.edgeWay = null; // attachWays() sets it from the debug sidecar
     }
+
+    /** Attach the ways.bin debug sidecar (the OSM way id of each edge). */
+    GraphStore.prototype.attachWays = function (ways) {
+        const ab = toArrayBuffer(ways);
+        if (ab.byteLength !== this.edgeCount * 4) throw new Error('ways.bin does not match this graph');
+        this.edgeWay = new Uint32Array(ab);
+    };
 
     GraphStore.prototype.mode = function (e) { return this.edgeFlags[e] & EDGE_MODE_MASK; };
     GraphStore.prototype.edgeClass = function (e) { return CLASSES[(this.edgeFlags[e] >> EDGE_CLASS_SHIFT) & 15]; };
@@ -345,7 +423,7 @@
     };
 
     const api = {
-        FORMAT_VERSION, MICRO, TILE_ZOOMS, CLASSES, SURFACE,
+        FORMAT_VERSION, ATTRIBUTION, MAX_EDGE_DM, MAX_PER_EDGE, MICRO, TILE_ZOOMS, CLASSES, SURFACE,
         MODE_RIDE, MODE_WALK, EDGE_MODE_MASK, EDGE_ONEWAY, EDGE_BUSY, EDGE_SURFACE_SHIFT,
         EDGE_BARRIER, EDGE_CLASS_SHIFT, EDGE_SIDEWALK, EDGE_MINOR_SERVICE,
         NODE_SIGNALS, NODE_STOP, NODE_BARRIER, NODE_CROSSING,

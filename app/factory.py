@@ -205,6 +205,7 @@ def _register_blueprints(app: Flask) -> None:
     from app.api.chat_bp import bp as chat_bp
     from app.api.cleanup_bp import bp as cleanup_bp
     from app.api.match_review_bp import bp as match_review_bp
+    from app.api.router_bp import bp as router_bp
 
     app.register_blueprint(maps_api.bp)
 
@@ -280,6 +281,10 @@ def _register_blueprints(app: Flask) -> None:
     app.register_blueprint(chat_bp)
     app.register_blueprint(cleanup_bp)
     app.register_blueprint(match_review_bp)
+    # The dev box uploads router packages with a bearer token, not a CSRF
+    # token; router_bp checks CSRF itself for browser writes (#646).
+    app.extensions['csrf'].exempt(router_bp)
+    app.register_blueprint(router_bp)
 
 
 def _register_error_handlers(app: Flask) -> None:

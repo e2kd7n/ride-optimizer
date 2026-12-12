@@ -46,6 +46,8 @@ const runs = [];
 for (let i = 0; i < 7; i++) runs.push(loadOnce());
 const median = (k) => runs.map(r => r.ms[k]).sort((a, b) => a - b)[3];
 const { g, r14, r17 } = runs[0];
+// Way ids live in the ways.bin debug sidecar since format v2 (#646).
+if (fs.existsSync(path.join(dir, 'ways.bin'))) g.attachWays(fs.readFileSync(path.join(dir, 'ways.bin')));
 
 const mb = (b) => (b / 1048576).toFixed(2) + ' MiB';
 const s = manifest.build || {};
@@ -56,8 +58,8 @@ if (s.stats) {
     console.log(`ride edges ${st.rideEdges} (${st.rideKm.toFixed(0)} km)  walk edges ${st.walkEdges} (${st.walkKm.toFixed(0)} km)`);
     console.log(`ways: highway ${st.highwayWays} → kept ${st.keptWays}; sidewalk/crossing dropped ${st.droppedSidewalkWays}; by class ${JSON.stringify(st.keptByClass)}`);
 }
-if (s.sizes) console.log(`size: ${mb(s.sizes.raw)} raw, ${mb(s.sizes.gzip9)} gzip -9, ${mb(s.sizes.brotli11)} brotli`);
-if (s.timingsMs) console.log(`build: parse OSM JSON ${s.timingsMs.parseOsmJson.toFixed(0)} ms, graph ${s.timingsMs.buildGraph.toFixed(0)} ms, encode ${s.timingsMs.encode.toFixed(0)} ms`);
+if (s.sizes) console.log(`size: ${mb(s.sizes.raw)} raw, ${mb(s.sizes.gzip9)} gzip -9`);
+if (s.timingsMs) console.log(`build: read OSM ${s.timingsMs.read.toFixed(0)} ms, graph ${s.timingsMs.buildGraph.toFixed(0)} ms, encode ${s.timingsMs.encode.toFixed(0)} ms`);
 const first = runs[0].ms;
 console.log('load+parse (node, ms)   first   median of 7');
 for (const k of Object.keys(first)) console.log(`  ${k.padEnd(14)} ${first[k].toFixed(1).padStart(8)} ${median(k).toFixed(1).padStart(8)}`);
@@ -95,7 +97,7 @@ for (let e = 0; e < g.edgeCount; e++) {
     let c = comps.get(r);
     if (!c) { c = { len: 0, ways: new Set(), deadEnds: new Set(), rideComps: new Set(), lat: lat(g.edgeFrom[e]), lon: lon(g.edgeFrom[e]) }; comps.set(r, c); }
     c.len += g.edgeLen[e];
-    c.ways.add(g.edgeWay[e]);
+    if (g.edgeWay) c.ways.add(g.edgeWay[e]);
     for (const n of [g.edgeFrom[e], g.edgeTo[e]]) {
         if (deadEnd(n)) c.deadEnds.add(n);
         if (rideDeg[n] > 0) c.rideComps.add(rideComp(n));

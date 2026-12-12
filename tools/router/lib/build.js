@@ -1,5 +1,6 @@
 /**
- * Overpass JSON (or any {elements: [node…, way…]}) → routable street + path
+ * OSM elements ({elements: [node…, way…]}, from Overpass JSON or the PBF
+ * reader in ./pbf.js) → routable street + path
  * graph, ready for graph-format.encodeGraph(). Pure: no I/O, so it's unit-
  * tested on a small fixture (tests/js/router-build.test.js).
  *
@@ -25,6 +26,41 @@ function edgeFlags(c, barrier) {
     if (c.sidewalk) f |= F.EDGE_SIDEWALK;
     if (c.minorService) f |= F.EDGE_MINOR_SERVICE;
     return f;
+}
+
+// Format v2 stores an edge's length as Uint16 decimetres (≤ 6553.5 m) and its
+// geometry-point and tile counts as Uint8. Edges are cut well inside that:
+// ≤ 5 km keeps even a diagonal edge under ~90 z17 tiles at these latitudes.
+const MAX_EDGE_M = 5000;
+const MAX_EDGE_POINTS = 200;
+
+/**
+ * Cut one edge's points [{id, lat, lon}] into pieces that fit format v2.
+ * Pieces are cut at the edge's own OSM nodes; a single hop longer than
+ * MAX_EDGE_M first gets interpolated points (id null) that become graph
+ * nodes of their own. Short edges come back unchanged, as one piece.
+ */
+function splitForFormat(pts) {
+    const dense = [pts[0]];
+    for (let k = 1; k < pts.length; k++) {
+        const a = pts[k - 1], b = pts[k];
+        const hop = F.haversineM(a.lat, a.lon, b.lat, b.lon);
+        const n = Math.ceil(hop / MAX_EDGE_M);
+        for (let s = 1; s < n; s++) dense.push({ id: null, lat: a.lat + (b.lat - a.lat) * s / n, lon: a.lon + (b.lon - a.lon) * s / n });
+        dense.push(b);
+    }
+    const pieces = [];
+    let start = 0, len = 0;
+    for (let k = 1; k < dense.length; k++) {
+        const hop = F.haversineM(dense[k - 1].lat, dense[k - 1].lon, dense[k].lat, dense[k].lon);
+        if (k - 1 > start && (len + hop > MAX_EDGE_M || k - start > MAX_EDGE_POINTS)) {
+            pieces.push(dense.slice(start, k));
+            start = k - 1; len = 0;
+        }
+        len += hop;
+    }
+    pieces.push(dense.slice(start));
+    return pieces;
 }
 
 /**
@@ -82,25 +118,30 @@ function buildGraph(osm, opts) {
         }
         return i;
     };
+    // A point inserted to split a very long single hop: a graph node of its own.
+    const synthetic = (lat, lon) => { graphNodes.push({ lat, lon, flags: 0 }); return graphNodes.length - 1; };
     const edges = [];
+    const emit = (w, pts) => {
+        let len = 0;
+        for (let k = 1; k < pts.length; k++) len += F.haversineM(pts[k - 1].lat, pts[k - 1].lon, pts[k].lat, pts[k].lon);
+        if (len <= 0) return;
+        let barrier = false;
+        for (let k = 1; k < pts.length - 1; k++) if (pts[k].id !== null && nodeFlags(nodes.get(pts[k].id).tags, F) & F.NODE_BARRIER) barrier = true;
+        const end = (p) => (p.id !== null ? vertex(p.id) : (p.v ?? (p.v = synthetic(p.lat, p.lon))));
+        edges.push({
+            from: end(pts[0]), to: end(pts[pts.length - 1]), len,
+            flags: edgeFlags(w.c, barrier), way: w.id, geom: pts.map(p => [p.lat, p.lon]),
+        });
+    };
     for (const w of kept) {
         let refs = w.refs;
         if (w.c.oneway === -1) refs = refs.slice().reverse();
         let start = 0;
         for (let i = 1; i < refs.length; i++) {
             if (i < refs.length - 1 && uses.get(refs[i]) < 2) continue;
-            const seg = refs.slice(start, i + 1);
-            const geom = seg.map(id => { const n = nodes.get(id); return [n.lat, n.lon]; });
-            let len = 0;
-            for (let k = 1; k < geom.length; k++) len += F.haversineM(geom[k - 1][0], geom[k - 1][1], geom[k][0], geom[k][1]);
-            let barrier = false;
-            for (let k = 1; k < seg.length - 1; k++) if (nodeFlags(nodes.get(seg[k]).tags, F) & F.NODE_BARRIER) barrier = true;
-            if (len > 0) {
-                edges.push({
-                    from: vertex(seg[0]), to: vertex(seg[seg.length - 1]), len,
-                    flags: edgeFlags(w.c, barrier), way: w.id, geom,
-                });
-            }
+            for (const pts of splitForFormat(refs.slice(start, i + 1).map(id => {
+                const n = nodes.get(id); return { id, lat: n.lat, lon: n.lon };
+            }))) emit(w, pts);
             start = i;
         }
     }
@@ -131,4 +172,4 @@ function buildGraph(osm, opts) {
     };
 }
 
-module.exports = { buildGraph };
+module.exports = { buildGraph, splitForFormat, MAX_EDGE_M, MAX_EDGE_POINTS };

@@ -51,9 +51,9 @@ A planner that holds the network itself can price turns directly, include rideab
 ## 3. Overview
 
 ```
- ┌──────────── offline (CI / dev box, monthly) ────────────┐
+ ┌──────────── offline (dev box, monthly) ─────────────────┐
  │ Geofabrik OSM extract (.osm.pbf)                         │
- │   → osmium extract + tags-filter per rider-defined area  │
+ │   → tools/router/lib/pbf.js: one streaming pass per area │
  │   → tools/router/build_graph.js (Node)                   │
  │       • bike-access model (R3)  • edge attributes        │
  │       • tile index per zoom (14, 17)                     │
@@ -64,7 +64,7 @@ A planner that holds the network itself can price turns directly, include rideab
                         │ volume (never a public asset: ODbL)
  ┌──────────── Pi (Flask) ┴─────────────────────────────────┐
  │ GET /api/router/areas            → area defs + manifests │
- │ GET /api/router/area/<id>.bin    → static file, ETag     │
+ │ GET /api/router/area/<id>/<sha>.bin → immutable, gzip    │
  │ (coverage + visited tiles: unchanged)                    │
  └──────────────────────┬───────────────────────────────────┘
                         │ fetched once, HTTP-cached
@@ -113,8 +113,8 @@ After the migration, the Pi's per-route work drops to **zero**: no ORS proxying,
 Rural land is several times sparser than these figures. Lake and other roadless parts of an area cost almost nothing.
 
 **Steps.**
-1. `osmium extract --bbox` per area (plus a small buffer), then `osmium tags-filter` keeping only `highway=*` ways and their nodes (with tags: signals, barriers, crossings). Then `osmium cat -f opl` is streamed into the Node builder, which keeps memory low. The M0 build parsed Overpass JSON and peaked at 648 MiB.
-2. **Bike-access model** (`access_model.py`), one table, unit-tested per tag combination:
+1. **Read the area from the extract** (M1: `tools/router/lib/pbf.js`). The plan was `osmium extract | tags-filter | cat -f opl`, but osmium isn't readily installable on the Windows dev box, so M1 has a small dependency-free `.osm.pbf` reader instead. One streaming pass keeps the nodes inside the area's box plus a 1 km buffer (typed arrays, plus the tags of signals, stops, barriers and crossings) and the `highway=*` ways, cut into runs of in-box nodes, then stops at the first relation block. It needs a sorted file, as Geofabrik's are. `lib/extract.js` picks the smallest Geofabrik extract whose boundary polygon holds the whole buffered box (from Geofabrik's `index-v1.json`), downloads it to `data/router/osm/`, checks its MD5 and reuses it for 7 days. For `chicago-north` (M1, 2026-12-11): reading Illinois (350 MiB, 49M nodes) takes about 17 s, building the graph about 2 s, at a 622 MiB peak RSS, which is about the same as the Overpass JSON path. The memory goes on the in-box node table and the elements, not on parsing.
+2. **Bike-access model** (`tools/router/lib/access_model.js`), one table, unit-tested per tag combination:
 
    | OSM | Mode | Notes |
    |---|---|---|
@@ -136,7 +136,7 @@ Rural land is several times sparser than these figures. Lake and other roadless 
 4. **Per-edge attributes:** length (m), mode (ride/walk), class, `busy`, surface (paved/unpaved/unknown), oneway, compressed geometry, and **the tiles the edge crosses at z14 and z17**, computed with the same crossing math as [src/coverage_tracker.py](../../src/coverage_tracker.py) so claims match the backend exactly.
 5. **Tile indexes:** tile → edges, at both zooms.
 6. **Roadless tiles:** tiles crossed by no usable edge. This **replaces the Overpass water lookup** for Explore: "no way you can use" is the property routing actually needs. Water, rail yards and private campuses all fall out of it, with no Overpass dependency at request time.
-7. **Serialization:** `graph.bin` holds little-endian typed-array sections in CSR layout (node coords as int32 microdegrees; edge from/to, length and flags; edge→tiles lists; int16 geometry deltas). The tile→edges index and the roadless set are derived on load: 50–90 ms for both zooms in M0. `manifest.json` holds the area id, bbox, OSM timestamp, section table, tile grids, sizes, a hash and the format version. The encoder and decoder are one shared module, `static/js/router/graph-format.js`, used by the build and the browser. **Format v2** (M1) replaces the `Uint32` offset arrays with per-edge `Uint8` counts, delta-codes nodes, stores lengths as `Uint16` decimetres, and moves OSM way ids to a debug sidecar. That cuts M0's 4.5 MiB gzipped to about 2.1 MiB.
+7. **Serialization:** `graph.bin` holds little-endian typed-array sections in CSR layout (node coords as int32 microdegrees; edge from/to, length and flags; edge→tiles lists; int16 geometry deltas). The tile→edges index and the roadless set are derived on load: 50–90 ms for both zooms in M0. `manifest.json` holds the area id, bbox, OSM timestamp, section table, tile grids, sizes, a hash and the format version. The encoder and decoder are one shared module, `static/js/router/graph-format.js`, used by the build and the browser. **Format v2** (M1) replaces the `Uint32` offset arrays with per-edge `Uint8` counts, delta-codes nodes, stores lengths as `Uint16` decimetres, and moves OSM way ids to a debug sidecar. That cuts M0's 4.5 MiB gzipped to about 2.1 MiB. **Measured in M1:** `chicago-north` with its 1 km buffer has 155,767 nodes and 208,075 edges (M0 had 140k and 188k without a buffer). Its graph.bin is 6.90 MiB raw and **2.50 MiB gzipped**, plus a 0.79 MiB way-id sidecar, and it is ready to plan 69 ms after decode in node. To fit v2's `Uint16` lengths and `Uint8` counts, the build cuts edges at 5 km or 200 points, at their own OSM nodes.
 
 **Where it runs.** Never on the Pi (R4). The build runs on the dev box, monthly (a scheduled task there) and when the rider adds or changes an area. It reads the area list from the Pi (`GET /api/router/areas`) and uploads each package back through an authenticated endpoint (`PUT /api/router/area/<id>/package`, §4.2), which writes it to the bind-mounted `data/router/` volume. Data packages ship separately from the container image, so a map refresh doesn't need a redeploy. **Not a GitHub Action with release assets:** this repository is public, so a release asset would publish the derived database (see Licensing). The fallback, if the dev-box loop proves a chore, is a private repository's releases pulled by a Pi cron job with a read-only token.
 
@@ -148,10 +148,12 @@ A new or changed area falls back to ORS until its package arrives, so defining a
 
 ### 4.2 Serving (`app/api/router_bp.py`)
 
-- `GET /api/router/areas` returns the rider's area definitions and, for each, the manifest of its installed package (if any), so the UI knows where local routing is available.
-- `POST`/`PUT`/`DELETE /api/router/areas[/<id>]` let the rider define, rename, resize and remove areas. This only stores the definition: a cheap JSON write, with no building on the Pi.
-- `PUT /api/router/area/<id>/package` takes a built package from the dev-box build (authenticated, size-capped) and writes it under `data/router/` with a content-hashed name.
-- `GET /api/router/area/<id>.bin` returns the static file with `ETag`/`Cache-Control: immutable` (content-hashed names). Flask's `send_from_directory`, behind the existing front door.
+As built in M1 (`app/api/router_bp.py` over `app/services/router_area_service.py`, tested in `tests/test_router_api.py`):
+
+- `GET /api/router/areas` returns the rider's area definitions. Each one comes with its size estimate and guidance (§4.1 table), its `definition_hash` (of the bbox: renaming doesn't change it, moving or resizing does), a package `status` (`missing` / `current` / `stale`), and the installed package's URL and manifest. The response also carries the ODbL `attribution` and whether uploads are configured.
+- `POST /api/router/areas` `{id, name, bbox}`, `PUT /api/router/areas/<id>` `{name?, bbox?}` and `DELETE /api/router/areas/<id>` define, rename, resize and remove areas, stored in `data/router/areas.json`. That is a cheap JSON write, with no building on the Pi. Ids are `[a-z0-9-]`, up to 40 characters; areas over 10,000 km² are refused. These writes take the browser's CSRF token or the dev box's bearer token.
+- `PUT /api/router/area/<id>/package` takes a multipart upload of `graph` (gzip), `manifest` (JSON) and optionally `ways` (gzip). It needs `Authorization: Bearer $ROUTER_UPLOAD_TOKEN`, a token of at least 24 characters in the Pi's `.env`; without one, uploads answer 503. Uploads are capped at 64 MiB, and decompression at 256 MiB. Nothing is installed unless the manifest is format v2 for this area and for the area's current definition hash (otherwise 409: rebuild), and graph.bin inflates to exactly `manifest.bytes` with a matching `manifest.sha256`. The package is stored gzipped as `data/router/packages/<id>-<sha12>.bin.gz`, and the previous one is kept.
+- `GET /api/router/area/<id>/<sha256>.bin` (and `.ways.bin`) serves the stored gzip with `Content-Encoding: gzip` and `Cache-Control: immutable`. `GET /api/router/area/<id>.bin` serves the current package with `no-cache` plus an `ETag` (304 on a match).
 - No planning endpoints. The Pi does no routing work.
 
 ### 4.3 Browser router (`static/js/router/`)
@@ -222,7 +224,7 @@ The end-to-end harness built during the turn experiments is checked in as [scrip
 | # | Milestone | Deliverable | Exit criteria |
 |---|---|---|---|
 | M0 · #645 | **Spike** (done 2026-12-11, [results](M0_SPIKE_RESULTS.md)) | A build script for one area, plus a debug map layer drawing the graph (ride/walk colours) | Package size measured; the Lake–Cook footpath connections are present as walk edges; roadless tiles match the lake and rail yards by eye |
-| M1 · #646 | **Data pipeline** | `tools/router/` on Geofabrik + osmium, format v2, rider-defined areas stored on the Pi, dev-box monthly build with private upload, `router_bp` | A package for a rider-defined area is built, uploaded and served by the Pi, and nothing is published publicly; access-model unit tests pass |
+| M1 · #646 | **Data pipeline** | `tools/router/` on Geofabrik extracts (streaming PBF reader), format v2, rider-defined areas stored on the Pi, dev-box monthly build with private upload, `router_bp` | A package for a rider-defined area is built, uploaded and served by the Pi, and nothing is published publicly; access-model unit tests pass |
 | M2 · #647 | **Roadless from graph** | Explore uses graph roadless tiles where a routing area has a package | No Overpass call for the Chicago area; water warnings gone |
 | M3 · #648 | **Turn-aware A→B** | GraphStore + TurnAwarePath in a worker | Point-to-point routes plausible against ORS; turn counts drop from the efficient to the straight preset; plan time under 200 ms for 20 km |
 | M4 · #649 | **Cluster cover** | Stages 1, 3 and 6 replace `refineRoute` stage 5 | R1 holds by construction (0 cluster tiles left); a measured turn reduction on cluster sweeps |
@@ -237,7 +239,7 @@ M2 is worth shipping even if the rest stalls: it removes the Overpass dependency
 | Risk | Mitigation |
 |---|---|
 | **Package size or mobile memory** too high for big areas | M0: 4.5 MiB gzipped (v1), ~2.1 MiB (v2) for 800 km². The size guidance when drawing an area; graph tiles plus partial loading if areas grow; sidewalks excluded |
-| **Overpass unavailable** at build time | Build from Geofabrik extracts with osmium; Overpass only for one-off dev areas |
+| **Overpass unavailable** at build time | Build from Geofabrik extracts (streaming PBF reader); Overpass only for one-off dev areas |
 | **A rider-defined area without a package** | ORS fallback until the dev-box build uploads it; the area list shows its status |
 | **OSM gaps** (a missing path, wrong access tag) | The walk toggle and the debug layer make problems visible; the rider can fix OSM upstream; the monthly rebuild picks fixes up |
 | **Legality of footways** varies locally | Walk mode is priced, visible, toggleable, and never default-preferred over riding (R3) |

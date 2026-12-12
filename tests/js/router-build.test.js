@@ -75,18 +75,24 @@ test('busy roads and turn-relevant nodes are flagged', () => {
 
 test('encode → decode round-trips nodes, edges, geometry and tiles', () => {
     const { graph } = build();
-    const { bin, manifest } = F.encodeGraph(graph);
+    const { bin, manifest, ways } = F.encodeGraph(graph);
     assert.equal(bin.length % 4, 0);
+    assert.equal(manifest.version, 2);
+    assert.match(manifest.attribution, /OpenStreetMap contributors, ODbL/);
     const json = JSON.parse(JSON.stringify(manifest));
-    const g = F.decodeGraph(bin, json);
+    const g = F.decodeGraph(bin, json, ways);
     assert.equal(g.nodeCount, graph.nodes.length);
     assert.equal(g.edgeCount, graph.edges.length);
+    graph.nodes.forEach((n, i) => {
+        assert.ok(Math.abs(g.nodeLat[i] / F.MICRO - n.lat) < 1e-6 && Math.abs(g.nodeLon[i] / F.MICRO - n.lon) < 1e-6);
+        assert.equal(g.nodeFlags[i], n.flags);
+    });
     graph.edges.forEach((e, i) => {
         assert.equal(g.edgeFrom[i], e.from);
         assert.equal(g.edgeTo[i], e.to);
         assert.equal(g.edgeFlags[i], e.flags);
         assert.equal(g.edgeWay[i], e.way);
-        assert.ok(Math.abs(g.edgeLen[i] - e.len) < 0.01);
+        assert.ok(Math.abs(g.edgeLen[i] - e.len) <= 0.05, `len ${g.edgeLen[i]} vs ${e.len}`); // decimetres
         const geom = g.edgeGeometry(i);
         assert.equal(geom.length, e.geom.length);
         geom.forEach((p, k) => {
@@ -94,6 +100,63 @@ test('encode → decode round-trips nodes, edges, geometry and tiles', () => {
         });
         for (const z of [14, 17]) assert.deepEqual(g.edgeTiles(i, z), F.polylineTiles(e.geom, z));
     });
+});
+
+test('the way-id sidecar is optional and must match the graph', () => {
+    const { bin, manifest, ways } = F.encodeGraph(build().graph);
+    const g = F.decodeGraph(bin, manifest);
+    assert.equal(g.edgeWay, null);
+    assert.throws(() => g.attachWays(new Uint8Array(4)), /does not match/);
+    g.attachWays(ways);
+    assert.equal(g.edgeWay.length, g.edgeCount);
+});
+
+test('encodeGraph refuses what format v2 cannot hold', () => {
+    const node = (lat, lon) => ({ lat, lon, flags: 0 });
+    const g = (edges) => ({ area: 't', bbox: [42.0, -88.0, 42.2, -87.8], nodes: [node(42, -88), node(42.1, -88)], edges });
+    assert.throws(() => F.encodeGraph(g([{ from: 0, to: 1, len: 7000, flags: 1, way: 1, geom: [[42, -88], [42.1, -88]] }])), /over the v2 limit/);
+    assert.throws(() => F.encodeGraph(g([
+        { from: 1, to: 0, len: 10, flags: 1, way: 1, geom: [[42.1, -88], [42, -88]] },
+        { from: 0, to: 1, len: 10, flags: 1, way: 1, geom: [[42, -88], [42.1, -88]] },
+    ])), /sorted/);
+});
+
+test('long edges are split to fit format v2, at their own OSM nodes', () => {
+    const { splitForFormat, MAX_EDGE_M } = require(path.join(ROOT, 'tools', 'router', 'lib', 'build.js'));
+    // ~13.3 km due north in 0.012° steps (~1.33 km): pieces of ≤ 5 km, cut at real nodes.
+    const pts = Array.from({ length: 11 }, (_, k) => ({ id: k + 1, lat: 42 + 0.012 * k, lon: -88 }));
+    const pieces = splitForFormat(pts);
+    assert.ok(pieces.length >= 3);
+    for (let p = 1; p < pieces.length; p++) assert.equal(pieces[p][0], pieces[p - 1][pieces[p - 1].length - 1]);
+    for (const piece of pieces) {
+        let len = 0;
+        for (let k = 1; k < piece.length; k++) len += F.haversineM(piece[k - 1].lat, piece[k - 1].lon, piece[k].lat, piece[k].lon);
+        assert.ok(len <= MAX_EDGE_M + 1, `piece ${len} m`);
+        assert.ok(piece.every(q => q.id !== null));
+    }
+    // One 22 km hop gets interpolated points (id null), each piece ≤ 5 km.
+    const hop = splitForFormat([{ id: 1, lat: 42, lon: -88 }, { id: 2, lat: 42.2, lon: -88 }]);
+    assert.equal(hop.length, 5);
+    assert.ok(hop.slice(1).every(p => p[0].id === null));
+    // A short edge is untouched.
+    assert.deepEqual(splitForFormat(pts.slice(0, 2)), [pts.slice(0, 2)]);
+});
+
+test('a way longer than the v2 limit builds and encodes as several edges', () => {
+    const elements = [
+        ...Array.from({ length: 3 }, (_, k) => ({ type: 'node', id: k + 1, lat: 42 + 0.06 * k, lon: -88 })),
+        { type: 'way', id: 7, nodes: [1, 2, 3], tags: { highway: 'residential' } },
+    ];
+    const { graph } = buildGraph({ elements }, { area: 't', bbox: [42, -88.01, 42.12, -87.99] });
+    assert.ok(graph.edges.length >= 3, `${graph.edges.length} edges`);
+    const total = graph.edges.reduce((s, e) => s + e.len, 0);
+    assert.ok(Math.abs(total - F.haversineM(42, -88, 42.12, -88)) < 1);
+    const { bin, manifest } = F.encodeGraph(graph);
+    const g = F.decodeGraph(bin, manifest);
+    // Still one connected chain from the first node to the last.
+    const out = new Map();
+    for (let e = 0; e < g.edgeCount; e++) out.set(g.edgeFrom[e], g.edgeTo[e]);
+    assert.equal(g.edgeCount, out.size);
 });
 
 test('long straight segments survive int16 geometry deltas', () => {

@@ -53,6 +53,11 @@ per token:
 ANTHROPIC_API_KEY=your_anthropic_api_key
 ```
 
+Optionally set `ROUTER_UPLOAD_TOKEN` (≥ 24 characters, the same value on the Pi and the dev box) so the dev box can
+upload own-router graph packages (#646). The packages are built on the dev box with `tools/router/publish.js`, never on
+the Pi, and served by `app/api/router_bp.py` from `data/router/`. They are OSM-derived (ODbL) and must never be
+committed or published publicly (#653). See `tools/router/README.md`.
+
 Flask dev config lives in `.flaskenv`. Encrypted OAuth tokens are auto-generated to `config/credentials.json`.
 
 ## Architecture

@@ -1,9 +1,11 @@
 /**
- * router-debug-layer.js — own router M0 spike (#645): draws a locally built
+ * router-debug-layer.js — own router (#645, #646): draws a routing area's
  * graph package over the Explore map. Dev/debug only: explore.js loads this
- * file (and graph-format.js) only when the page URL has
- * ?router_debug=<area>, e.g. /explore.html?router_debug=chicago-north after
- * `node tools/router/build_graph.js` wrote static/router-debug/chicago-north/.
+ * file (and graph-format.js) only when the page URL has ?router_debug=<area>,
+ * e.g. /explore.html?router_debug=chicago-north. The package is the one the
+ * server serves for that routing area (/api/router/areas, uploaded by
+ * tools/router/publish.js); without one, a local build that
+ * `node tools/router/build_graph.js` wrote to static/router-debug/<area>/.
  *
  * Layers (toggle in the layer control, top right):
  *   Ride edges     — solid blue; busy roads thicker
@@ -18,20 +20,40 @@
     const MIN_EDGE_ZOOM = 13;
     const COLORS = { ride: '#1f6feb', walk: '#e8590c', roadless: '#5c636a', area: '#212529' };
 
+    /** Where the package is: the one the server serves for this routing area
+     *  (#646), else a local build in static/router-debug/<area>/. */
+    async function locate(area) {
+        try {
+            const r = await fetch('/api/router/areas');
+            if (r.ok) {
+                const a = (await r.json()).areas.find(x => x.id === area && x.package);
+                if (a) return { source: 'server', manifest: a.package.manifest, bin: a.package.url, ways: a.package.ways_url };
+            }
+        } catch (err) { /* no router API: fall back to a local build */ }
+        const base = `/router-debug/${encodeURIComponent(area)}/`;
+        const r = await fetch(base + 'manifest.json');
+        if (!r.ok) throw new Error(`no package for ${area} on the server or in static/router-debug/ (HTTP ${r.status})`);
+        return { source: 'local', manifest: await r.json(), bin: base + 'graph.bin', ways: base + 'ways.bin' };
+    }
+
     async function attach(map, area) {
         const RG = root.RouterGraph;
-        const base = `/router-debug/${encodeURIComponent(area)}/`;
         const t0 = performance.now();
-        const [manifest, buf] = await Promise.all([
-            fetch(base + 'manifest.json').then(r => { if (!r.ok) throw new Error(`manifest HTTP ${r.status}`); return r.json(); }),
-            fetch(base + 'graph.bin').then(r => { if (!r.ok) throw new Error(`graph.bin HTTP ${r.status}`); return r.arrayBuffer(); }),
+        const loc = await locate(area);
+        const manifest = loc.manifest;
+        const [buf, ways] = await Promise.all([
+            fetch(loc.bin).then(r => { if (!r.ok) throw new Error(`graph.bin HTTP ${r.status}`); return r.arrayBuffer(); }),
+            // The way-id sidecar only feeds the walk-edge popups: optional.
+            loc.ways ? fetch(loc.ways).then(r => (r.ok ? r.arrayBuffer() : null), () => null) : null,
         ]);
         const tFetched = performance.now();
         const g = RG.decodeGraph(buf, manifest);
+        if (ways) { try { g.attachWays(ways); } catch (err) { console.warn('[router debug]', err.message); } }
+        if (manifest.attribution && map.attributionControl) map.attributionControl.addAttribution(`Router graph: ${manifest.attribution}`);
         const index14 = g.buildTileIndex(14);
         const roadless = { 14: g.roadlessRuns(14), 17: g.roadlessRuns(17) };
         const tReady = performance.now();
-        console.info(`[router debug] ${area}: ${g.nodeCount} nodes, ${g.edgeCount} edges, ` +
+        console.info(`[router debug] ${area} (${loc.source}, format v${manifest.version}, OSM ${manifest.osmTimestamp}): ${g.nodeCount} nodes, ${g.edgeCount} edges, ` +
             `${(buf.byteLength / 1048576).toFixed(2)} MiB; fetch ${(tFetched - t0).toFixed(0)} ms, ` +
             `decode+index+roadless ${(tReady - tFetched).toFixed(0)} ms`);
 
@@ -107,8 +129,12 @@
     }
 
     function walkPopup(g, e) {
-        const way = g.edgeWay[e];
         const div = document.createElement('div');
+        if (!g.edgeWay) {
+            div.textContent = `Walk · ${Math.round(g.edgeLen[e])} m · ${g.edgeClass(e)} (no way-id sidecar)`;
+            return div;
+        }
+        const way = g.edgeWay[e];
         const link = document.createElement('a');
         link.href = `https://www.openstreetmap.org/way/${way}`;
         link.target = '_blank';

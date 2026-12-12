@@ -417,9 +417,10 @@ function initMap() {
         if (startMarker) debouncedLoadCoverage();
     });
 
-    // Own router M0 spike (#645): ?router_debug=<area> draws a locally built
-    // graph package (tools/router/build_graph.js → static/router-debug/<area>/)
-    // over the map. Dev only: without the parameter nothing is loaded.
+    // Own router (#645, #646): ?router_debug=<area> draws that routing area's
+    // graph package (served by /api/router, or a local build in
+    // static/router-debug/<area>/) over the map. Dev only: without the
+    // parameter nothing is loaded.
     const routerDebugArea = new URLSearchParams(window.location.search).get('router_debug');
     if (routerDebugArea && /^[\w-]+$/.test(routerDebugArea)) loadRouterDebugLayer(routerDebugArea);
 }
