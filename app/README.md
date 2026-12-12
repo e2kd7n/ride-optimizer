@@ -54,17 +54,10 @@ uwsgi --http :8083 --wsgi-file wsgi.py --callable app
 
 ## Configuration
 
-Configuration is managed through environment-specific classes in `config.py`:
-
-- **DevelopmentConfig**: Debug mode, verbose logging
-- **ProductionConfig**: Optimized for production deployment
-- **TestingConfig**: For running tests
-
-Set the environment using the `FLASK_ENV` environment variable:
-
-```bash
-export FLASK_ENV=development  # or production, testing
-```
+`app/factory.py::create_app()` is the single app factory (the old `config.py`
+environment classes were removed in #460). App settings live in
+`config/config.yaml`, validated against `src/config_schema.py` (#687); secrets and
+deployment knobs come from environment variables (below).
 
 ## Blueprints
 
@@ -194,10 +187,8 @@ docker run -p 8083:8083 ride-optimizer:3.0.0
 Required environment variables:
 
 ```bash
-# Flask configuration
-FLASK_ENV=development
-FLASK_DEBUG=1
-SECRET_KEY=your-secret-key
+# Flask session/CSRF signing key (optional: generated into config/secret_key)
+FLASK_SECRET_KEY=your-secret-key
 
 # Strava API
 STRAVA_CLIENT_ID=your-client-id

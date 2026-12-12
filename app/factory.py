@@ -12,7 +12,8 @@ import secrets
 from datetime import timedelta
 from pathlib import Path
 
-from flask import Flask
+from flask import Flask, has_request_context, request
+from flask.sessions import SecureCookieSessionInterface
 from flask_wtf.csrf import CSRFProtect
 
 from app.extensions import limiter
@@ -23,6 +24,24 @@ logger = SecureLogger(__name__)
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+class _SecureOverHttpsSessionInterface(SecureCookieSessionInterface):
+    """Mark the session cookie ``Secure`` whenever the request came over HTTPS.
+
+    Browsers reach the app only through the pi4 Caddy front door over HTTPS
+    (``request.is_secure`` via ProxyFix's X-Forwarded-Proto), so their session
+    and CSRF cookie gets ``Secure``. A blanket ``SESSION_COOKIE_SECURE=True``
+    would break the cron jobs instead: ``cron/daily_analysis.py`` gets a session
+    and CSRF token over plain http://127.0.0.1, and ``requests`` never sends a
+    Secure cookie back over http, so the nightly sync POST would fail CSRF.
+    Setting ``SESSION_COOKIE_SECURE=True`` still forces it everywhere.
+    """
+
+    def get_cookie_secure(self, app: Flask) -> bool:
+        if app.config.get('SESSION_COOKIE_SECURE'):
+            return True
+        return has_request_context() and request.is_secure
 
 
 def _load_or_create_secret_key() -> str:
@@ -89,6 +108,10 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
     app.config['JSON_SORT_KEYS'] = False
     app.config['SECRET_KEY'] = _load_or_create_secret_key()
+    # SESSION_COOKIE_SECURE=False here only means "not forced": the session
+    # interface below adds Secure on every HTTPS request (security audit
+    # 2026-12-11, L6).
+    app.session_interface = _SecureOverHttpsSessionInterface()
     app.config.update(
         SESSION_COOKIE_SECURE=False,
         SESSION_COOKIE_HTTPONLY=True,

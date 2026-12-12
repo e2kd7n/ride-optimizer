@@ -21,9 +21,9 @@ Out of scope, on purpose: cache encryption. Cached GPS data is protected by 0o60
 | L1 | Low | `write_env()` stripped only `\n`/`\r`, but the file is read back with `str.splitlines()`; a value with U+2028 etc. could inject extra keys into `config/runtime_overrides.env` | **Fixed** with a test |
 | L2 | Low | Deployed `config/secret_key` (Flask session/CSRF signing key) is mode 0644; it predates the 0600 create | **Fixed** (tightened on load) |
 | L3 | Low | CSP had no `base-uri`, `form-action` or `object-src` | **Fixed** |
-| L4 | Low | `.flaskenv` sets `FLASK_DEBUG=1` and `HOST=0.0.0.0`; a bare `flask run` would expose the Werkzeug debugger (code execution) to the LAN | Open (R5) |
+| L4 | Low | `.flaskenv` sets `FLASK_DEBUG=1` and `HOST=0.0.0.0`; a bare `flask run` would expose the Werkzeug debugger (code execution) to the LAN | **Fixed** 2026-12-11 (debug off, loopback, dummy key dropped) |
 | L5 | Low | `POST /api/setup/credentials` overwrites the Strava client ID/secret even after setup is complete | Open (part of R1) |
-| L6 | Low | `SESSION_COOKIE_SECURE=False` although production is HTTPS-only behind Caddy | Open (R6) |
+| L6 | Low | `SESSION_COOKIE_SECURE=False` although production is HTTPS-only behind Caddy | **Fixed** 2026-12-11: Secure on every HTTPS request (not a blanket flag, which would break the cron jobs' http://127.0.0.1 CSRF session), with tests |
 | L7 | Low | Container image: 51 OS-package CVEs with a Debian fix not in the base image (glibc, zlib, PAM, util-linux, zstd); about 430 more unfixed in bookworm, none reachable here; Bookworm is now Debian oldstable | **Partly fixed** (`apt-get upgrade` in the runtime stage); base move open (R7) |
 | L8 | Low | `flask-cors` is a dependency but is imported nowhere | Open (R8) |
 | L9 | Low | `data/cache/trainerroad_workouts.json` is 0664 on the Pi (workout names/dates, no GPS) | Open (R9) |
