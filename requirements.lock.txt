@@ -72,6 +72,8 @@ idna==3.18
     #   anyio
     #   httpx2
     #   requests
+importlib-metadata==10.2.0
+    # via -r requirements.txt
 itsdangerous==2.2.0
     # via
     #   flask
@@ -84,9 +86,11 @@ jiter==0.19.0
     # via anthropic
 joblib==1.5.3
     # via scikit-learn
+lazy-importer==0.1.0 ; python_full_version < '3.15'
+    # via importlib-metadata
 limits==5.8.0
     # via flask-limiter
-logfire==4.41.0
+logfire==3.5.1
     # via garth
 markdown-it-py==4.2.0
     # via rich
@@ -114,30 +118,39 @@ numpy==2.5.1 ; python_full_version >= '3.12'
     #   pandas
     #   scikit-learn
     #   scipy
-oauthlib==3.3.1
-    # via requests-oauthlib
-opentelemetry-api==1.44.0
+oauthlib==4.0.1
     # via
+    #   -r requirements.txt
+    #   requests-oauthlib
+opentelemetry-api==1.46.1
+    # via
+    #   -r requirements.txt
     #   anthropic
+    #   opentelemetry-exporter-http-transport
     #   opentelemetry-exporter-otlp-proto-http
     #   opentelemetry-instrumentation
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
-opentelemetry-exporter-otlp-proto-common==1.44.0
+opentelemetry-exporter-http-transport==0.67b1
     # via opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-http==1.44.0
+opentelemetry-exporter-otlp-common==0.67b1
+    # via opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-proto-common==1.46.1
+    # via opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-proto-http==1.46.1
     # via logfire
-opentelemetry-instrumentation==0.65b0
+opentelemetry-instrumentation==0.67b1
     # via logfire
-opentelemetry-proto==1.44.0
+opentelemetry-proto==1.46.1
     # via
     #   opentelemetry-exporter-otlp-proto-common
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-sdk==1.44.0
+opentelemetry-sdk==1.46.1
     # via
     #   logfire
+    #   opentelemetry-exporter-otlp-common
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-semantic-conventions==0.65b0
+opentelemetry-semantic-conventions==0.67b1
     # via
     #   opentelemetry-instrumentation
     #   opentelemetry-sdk
@@ -192,6 +205,7 @@ requests==2.34.2
     # via
     #   -r requirements.txt
     #   garth
+    #   opentelemetry-exporter-http-transport
     #   opentelemetry-exporter-otlp-proto-http
     #   requests-oauthlib
     #   stravalib
@@ -261,3 +275,5 @@ wrapt==2.2.2
     #   opentelemetry-instrumentation
 wtforms==3.2.2
     # via flask-wtf
+zipp==4.1.2
+    # via importlib-metadata

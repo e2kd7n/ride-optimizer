@@ -19,6 +19,13 @@ flask-limiter>=3.5.0
 icalendar>=5.0.0
 marshmallow>=3.20.0
 garth==0.8.0  # deprecated upstream (Nov 2026); pinned until the migration in #636 follow-up. Access only via app/services/garmin_client.py
+# Security floors for garth's transitive deps (Dependabot alerts, security audit 2026-12-11).
+# Drop these three lines when garth goes (#682).
+oauthlib>=4.0.1  # via requests-oauthlib; GHSA-3jp2-3mrg-2vxc, GHSA-7984-qgvg-3j9c and others
+# logfire 4.x caps OpenTelemetry below 1.45, so this resolves logfire to 3.5.x. garth only imports
+# logfire for its telemetry, which garmin_client.py turns off.
+opentelemetry-api>=1.45.2  # GHSA-mf5v-w3w3-f6cg, GHSA-xcq7-p3pf-p88h
+importlib-metadata>=6.0  # logfire 3.5 imports it but doesn't declare it; without it pydantic warns at boot
 psutil>=5.9.0
 anthropic>=2.3.0  # optional ride chat on the Reports page (#608); idle without ANTHROPIC_API_KEY
 
