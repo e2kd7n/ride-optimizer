@@ -5,7 +5,8 @@ which commute route to take today, when to leave, where to ride long this week, 
 roads you have never ridden.
 
 It started as a Strava commute analyzer. It now covers commute recommendations, a route library,
-ride statistics with an AI chat, weather planning, tile-collecting route generation, and
+ride statistics with an AI chat, weather planning, tile-collecting route generation (including
+yard and übersquadrat goals), a review queue where you settle uncertain route matches, and
 Garmin/Strava data cleanup. It is built for one rider and runs comfortably on a Raspberry Pi 4.
 
 **Quick start:** copy `.env.example` to `.env`, add your Strava API credentials, run
@@ -17,9 +18,10 @@ Garmin/Strava data cleanup. It is built for one rider and runs comfortably on a 
 |------|--------------|
 | **Home** (`/`) | The decision for today: current weather and hourly forecast, today's TrainerRoad workout, the recommended commute route with a map, route status, and the best long-ride days in the 7-day forecast. |
 | **Commute** (`/commute.html`) | To-work and to-home recommendations with alternative routes, each scored on time, distance, safety and wind. |
-| **Routes** (`/routes.html`) | Every route you ride, grouped automatically from your activities. Filter by type, distance, difficulty and favorites; open a route for its map, performance charts and ride history; compare routes side by side. |
+| **Routes** (`/routes.html`) | Every route you ride, grouped automatically from your activities. Filter by type, distance, difficulty and favorites; open a route for its map, performance charts and ride history; compare routes side by side. Move a ride out of a route, or merge two routes. |
 | **Reports** (`/reports.html`) | Totals, averages and records for any period and sport, an activity calendar, monthly/speed/elevation trends, and per-bike gear stats. Includes "Ask about your rides", a chat that answers questions from your own data. |
-| **Explore** (`/explore.html`) | A coverage map of the map tiles you have ridden, and a route generator that plans rides through tiles you have not. |
+| **Explore** (`/explore.html`) | A coverage map of the map tiles you have ridden, with your yard and übersquadrat outlined, and a route generator that plans rides through tiles you have not or grows those two achievements. |
+| **Review** (`/match-review.html`) | Ride pairs the matcher was unsure about, overlaid on one map. Answer Same, Different or Not sure; your answers become rules for the next regroup. The nav shows a badge only when there is something to review. |
 | **Weather** (`/weather.html`) | 7-day forecast, today at a glance, comfort-scored morning and evening commute windows, and a nudge to take transit when conditions are poor. |
 | **Cleanup** (`/cleanup.html`) | Finds duplicate, fragmented and mis-named activities across Garmin and Strava, lets you review each one, then applies the approved fixes. |
 | **Settings** (`/settings.html`) | Day/Night theme, units, home and work pins, gear names, activity sync, analysis runs, integrations, and preference export/import. |
@@ -35,6 +37,15 @@ Garmin/Strava data cleanup. It is built for one rider and runs comfortably on a 
   `config/config.yaml`.
 - Fits the recommendation to the day's planned workout when TrainerRoad is connected.
 
+### Match review
+
+- The analysis queues the ride pairs whose match score falls in an uncertain band, conflicts and
+  group-level questions first, then "Is this a commute?" and "Was this a detour?" questions.
+- Each answer is stored as a rule (rides that must or cannot share a route, commute and detour
+  labels). Grouping obeys the rules, and route IDs still survive the regroup.
+- After 50 or more answers you can calibrate the match cut-offs to your own answers. The page
+  shows a before/after summary first, and the previous cut-offs are kept for undo.
+
 ### Long rides
 
 - Groups repeat long rides into routes, so a loop ridden in reverse or started somewhere else is
@@ -43,13 +54,25 @@ Garmin/Strava data cleanup. It is built for one rider and runs comfortably on a 
 
 ### Explore: ride new roads
 
-- Shows tile coverage at two grid sizes, the zoom-14 "squadrat" and the zoom-17 "squadratinho".
+- Shows tile coverage at two grid sizes, the zoom-14 "squadrat" and the zoom-17 "squadratinho",
+  with your **yard** (the largest cluster of tiles whose four neighbours are all ridden) shaded and
+  your **übersquadrat** (the largest fully ridden square) outlined, each with its size.
 - Generates candidate routes in each compass direction toward unridden tiles. You choose a
   distance or duration, a shape (loop, out-and-back or point-to-point), an optional end location,
-  and optionally draw a target area.
+  and optionally draw a target area (drag on a phone works too).
+- Optimizes for most new tiles, new tiles per km, expanding the frontier, filling gaps near home,
+  or one of two achievement goals: **Grow übersquadrat** routes through the missing tiles of the
+  nearest larger square (step through the candidates), and **Grow yard** favours tiles and
+  "bridges" that add the most yard per km.
+- Each route card shows what it would earn, such as "Completes 19×19 übersquadrat" or
+  "Yard 412 → 469 (+57)".
 - Turns a candidate into a real road-following route through OpenRouteService, with a surface
   breakdown and options to avoid highways or unpaved roads.
 - Leaves out tiles that are open water or have no roads, using OpenStreetMap data.
+- In progress: an own router that plans in the browser on an OpenStreetMap graph instead of
+  calling OpenRouteService ([plans/own-router/](plans/own-router/ARCHITECTURE.md)). Graph packages
+  are built on a desktop with `tools/router/` and uploaded to the server; today they feed a debug
+  layer only. See [tools/router/README.md](tools/router/README.md).
 
 ### Reports and ride chat
 
@@ -120,6 +143,7 @@ Optional keys, each of which the app runs fine without:
 ORS_API_KEY=...          # road-following routes on Explore (free tier at openrouteservice.org)
 ANTHROPIC_API_KEY=...    # ride chat on Reports (billed per token)
 NTFY_ENABLED=true        # push notifications; see .env.example for the related settings
+ROUTER_UPLOAD_TOKEN=...  # 24+ characters; lets tools/router upload own-router graph packages
 ```
 
 `.env.example` documents every setting, including the container and reverse-proxy options.
@@ -158,18 +182,26 @@ cap and stop timeout that the compose file cannot express.
   own process.
 - Scheduled jobs (daily analysis, weather refresh, cache cleanup, health check) run from the
   system crontab through `podman exec`. Install them with `cron/install_cron.sh`.
+- `/healthz` is a liveness check that answers as soon as the process is up; services warm up in
+  the background after boot.
+- There is no login. Keep the app on a trusted network behind the reverse proxy; see
+  [Privacy and security](#privacy-and-security).
 - For a bare-metal run: `gunicorn --config gunicorn.conf.py wsgi:app`.
 
 See the [Deployment Guide](docs/DEPLOYMENT.md) and the [cron README](cron/README.md).
 
 ## Configuration
 
-`config/config.yaml` holds the tunable behaviour. The sections you are most likely to change:
+`config/config.yaml` holds the tunable behaviour. It is checked at startup against a typed schema
+(`src/config_schema.py`), which also holds every default: an unknown or mistyped key stops the app
+with its dotted path, such as `route_analysis.min_coverage`. Retired keys are logged and ignored,
+so an older config still starts. The sections you are most likely to change:
 
 | Section | Controls |
 |---------|----------|
 | `optimization.weights` | How time, distance, safety and weather count toward a commute route's score |
 | `route_analysis` | Commute matching thresholds, in metres |
+| `match_review` | The score band that sends a ride pair to the Review page |
 | `long_rides` | Minimum distance and matching thresholds for long rides |
 | `route_filtering` | Which activity types and distances count as commutes |
 | `route_naming` | How street-based route names are built |
@@ -184,9 +216,13 @@ Day-to-day preferences such as theme, units, gear names and locations are set on
 
 - **Backend:** Flask 3. `launch.py` is a thin CLI entry point; `app/factory.py` builds the app.
   API handlers are Blueprints in `app/api/`, business logic is in `app/services/`, and the
-  services are wired together by `app/container.py`.
+  services are wired together by `app/container.py`. `app/repository.py` (`RideRepository`) is
+  the read side: activities, routes, long rides and gear, loaded once from local files and
+  reloaded when they change.
 - **Frontend:** server-rendered Jinja pages in `templates/`, plus plain JavaScript, Bootstrap 5.3
-  and Leaflet 1.9.4 from `static/`. There is no JS framework and no build step.
+  and Leaflet 1.9.4 from `static/`. There is no JS framework and no build step. Every map,
+  including the dashboard commute map, is Leaflet. Asset URLs carry a content hash and are cached
+  for a year.
 - **Analysis engine:** `src/` holds route matching, commute detection, long-ride grouping, tile
   coverage, duplicate detection and the Strava fetcher.
 - **Storage:** JSON files under `data/`, written through `src/json_storage.py` with file
@@ -208,6 +244,7 @@ ride-optimizer/
 ├── config/config.yaml   # tunable behaviour (secrets stay in .env)
 ├── cron/                # scheduled jobs
 ├── scripts/             # deployment, backup, benchmark and maintenance scripts
+├── tools/router/        # own-router graph build and upload (run on a desktop, not the server)
 ├── tests/               # pytest suite, plus JS tests under tests/js/
 ├── docs/                # guides, deployment, design, analysis
 ├── plans/               # implementation plans by version
@@ -226,10 +263,12 @@ All endpoints are JSON under `/api`:
 | `/api/weather/*` | Current, hourly, 7-day forecast, commute windows |
 | `/api/stats/*`, `/api/activities`, `/api/gear/*` | Reports, calendar, gear |
 | `/api/chat` | Ride chat |
-| `/api/exploration/*`, `/api/geocode` | Tile coverage and route generation |
+| `/api/exploration/*`, `/api/geocode` | Tile coverage, yard/übersquadrat achievements and candidates, route generation |
 | `/api/planner/*` | Long-ride recommendations |
 | `/api/fetch/*`, `/api/analyze/*` | Strava sync, history backfill, analysis runs |
 | `/api/cleanup/*` | Duplicate findings, decisions, cleanup runner |
+| `/api/match-review/*` | Review queue, answers, regroup, move-out and merge |
+| `/api/router/*` | Own-router areas and graph packages |
 | `/api/strava/*`, `/api/setup/*`, `/api/garmin/*`, `/api/trainerroad/*`, `/api/intervals/*`, `/api/ors/*` | Integrations and first-run setup |
 | `/api/maps/*` | Map data (centre, routes, markers, layers) for each page |
 
@@ -248,11 +287,15 @@ Rides are compared in metres on tracks resampled by arc length (`src/route_compa
   attached.
 - **Long-ride names:** a shared Strava name only lowers the coverage bar. It never merges rides
   on its own.
+- **Your answers:** rules from the Review page override the metrics. A must-link joins two rides,
+  a cannot-link keeps them apart, and a rule that conflicts with another is ignored and shown in
+  the queue.
 
 Thresholds are in `config/config.yaml`. See
 [the route matching review](docs/analysis/route-matching-review-2026-10.md) for measurements on
 real rides, and run the benchmarks in `scripts/matching_benchmark/` before and after changing
-any matching logic.
+any matching logic. Explore routing changes have their own benchmark in
+`scripts/explore_benchmark/`, which runs scenarios on real coverage and water data.
 
 ## Privacy and security
 
@@ -263,6 +306,13 @@ any matching logic.
 - Outbound requests go only to the services in the [Integrations](#integrations) table. The
   optional ride chat sends the question and the ride data needed to answer it to Anthropic.
 - Secrets and home/work coordinates belong in `.env`, which is gitignored.
+- **There is no login.** Anyone who can reach the app can read your rides, change settings and
+  credentials, and run cleanup jobs. That is a deliberate choice for a single-rider home network:
+  never expose it to the internet, and put an access rule in the reverse proxy if your network
+  has guests.
+- Hardening in place: CSRF on every change, a strict Content Security Policy with per-request
+  nonces, a Secure session cookie over HTTPS, CI actions pinned to commit SHAs, and Dependabot and
+  CodeQL. See the [December 2026 security audit](docs/reviews/SECURITY_AUDIT_2026-12-11.md).
 
 See [docs/PRIVACY.md](docs/PRIVACY.md).
 
@@ -308,6 +358,8 @@ PDF export needs `weasyprint` and `qrcode` installed by hand.
 - [Deployment Guide](docs/DEPLOYMENT.md)
 - [Technical Specification](docs/TECHNICAL_SPEC.md)
 - [Privacy](docs/PRIVACY.md)
+- [Security audit, December 2026](docs/reviews/SECURITY_AUDIT_2026-12-11.md)
+- [Own router design](plans/own-router/ARCHITECTURE.md)
 - Guides: [Authentication](docs/guides/AUTHENTICATION_GUIDE.md),
   [Weather](docs/guides/WEATHER_GUIDE.md),
   [Long Rides](docs/guides/LONG_RIDES_USER_GUIDE.md),
