@@ -24,6 +24,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # Weekly rebuild with no layer cache, so the runtime stage's apt-get upgrade
+  # picks up new Debian security fixes even when no code changed (security
+  # audit 2026-12-11, R7). Monday 09:00 UTC (03:00 CST); the Pi's nightly
+  # auto-update (00:45) deploys it the following night.
+  schedule:
+    - cron: '0 9 * * 1'
 
 env:
   REGISTRY: ghcr.io
@@ -131,4 +137,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # The weekly scheduled run ignores the cache (see "schedule" above).
+          no-cache: ${{ github.event_name == 'schedule' }}
           provenance: false

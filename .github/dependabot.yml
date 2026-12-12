@@ -1,0 +1,20 @@
+# Dependabot version updates (security audit 2026-12-11, R3).
+#
+# Only GitHub Actions: the workflows pin third-party actions to commit SHAs, and
+# this keeps those pins current. Python dependencies are covered by Dependabot
+# security alerts/updates (enabled in the repo settings) rather than routine
+# version bumps, because requirements.lock.txt is compiled with uv and CI fails
+# any PR whose lock doesn't match: a Python bump needs the lock regenerated
+# with the command in the lock file's header before it can merge.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"
